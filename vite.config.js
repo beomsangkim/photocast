@@ -1,2 +1,20 @@
+import http from "node:http";
+import { loadEnv } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
-export default { plugins: [viteSingleFile()] };
+import kma from "./api/kma.js";
+
+function serveKma(server) {
+  // Node fetch는 기본적으로 클라우드의 HTTPS 프록시를 사용하지 않는다.
+  if (process.env.HTTPS_PROXY || process.env.https_proxy) http.setGlobalProxyFromEnv?.();
+  const env = loadEnv(server.config.mode, server.config.envDir, "KMA_");
+  process.env.KMA_SERVICE_KEY ??= env.KMA_SERVICE_KEY ?? "";
+  process.env.KMA_HUB_AUTH_KEY ??= env.KMA_HUB_AUTH_KEY ?? "";
+  server.middlewares.use("/api/kma", kma);
+}
+
+export default {
+  plugins: [
+    viteSingleFile(),
+    { name: "kma", configureServer: serveKma, configurePreviewServer: serveKma },
+  ],
+};

@@ -219,7 +219,7 @@ export function Clouds({
   night,
   seed,
 }: {
-  w: Weather;
+  w: Pick<Weather, "low" | "mid" | "high">;
   night: boolean;
   seed: number;
 }) {
@@ -310,7 +310,7 @@ export function Preview({ scene }: { scene: string }) {
       <Clouds
         night={false}
         seed={scene.charCodeAt(0)}
-        w={{ high: 52, mid: 22, low: 8, rain: 0, wind: 2 }}
+        w={{ high: 52, mid: 22, low: 8 }}
       />
       <circle cx="800" cy="210" r="22" fill="#fff8cc" />
       <Terrain scene={scene} type={type} preview />

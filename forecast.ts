@@ -1,3 +1,4 @@
+import { evaluateWindow } from "./rating";
 import { spots } from "./Scenes";
 import {
   Body,
@@ -73,38 +74,92 @@ export type Weather = {
   high: number;
   rain: number;
   wind: number;
+  visibilityKm: number | null;
+  temperature: number | null;
+  dewPoint: number | null;
+  aod: number | null;
 };
-export type Data = Record<string, Record<string, Weather[]>>;
+const models = { gfs: "gfs_global", ukmo: "ukmo_global_deterministic_10km" };
+type Model = keyof typeof models;
+export type Data = Record<string, Record<string, Partial<Record<Model, Weather>>[]>>;
 const keys = [
   "cloud_cover_low",
   "cloud_cover_mid",
   "cloud_cover_high",
   "precipitation",
   "wind_speed_10m",
-];
+] as const;
+type Forecast = {
+  location_id?: number;
+  hourly_units: Record<string, string>;
+  hourly: { time: string[] } & Partial<Record<`${string}_${string}`, (number | null)[]>>;
+};
+
+async function request(url: string, signal: AbortSignal): Promise<Forecast[]> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw Error();
+  const raw = await res.json();
+  return Array.isArray(raw) ? raw : [raw];
+}
+
+function value(row: Forecast, key: `${string}_${string}`, unit: string, index: number) {
+  const n = row.hourly?.[key]?.[index];
+  return row.hourly_units?.[key] === unit && typeof n === "number" && Number.isFinite(n)
+    ? n : null;
+}
+
 export async function load(places: Place[], signal: AbortSignal) {
   const query = new URLSearchParams({
     latitude: places.map((p) => p.lat).join(","),
     longitude: places.map((p) => p.lon).join(","),
     timezone: "Asia/Seoul",
-    forecast_days: "3",
-    wind_speed_unit: "ms",
-    hourly: keys.join(","),
+    forecast_days: "4", // 모레 23시 이후 계산에 다음 날 0시 값이 필요하다.
   });
-  const res = await fetch("https://api.open-meteo.com/v1/forecast?" + query, {
-    signal,
-  });
-  if (!res.ok) throw Error();
-  const raw = await res.json(),
-    data: Data = {};
+  const airQuery = new URLSearchParams(query);
+  airQuery.set("hourly", "aerosol_optical_depth");
+  query.set("models", Object.values(models).join(","));
+  query.set("wind_speed_unit", "ms");
+  query.set("hourly", [...keys, "visibility", "temperature_2m", "dew_point_2m"].join(","));
+  const [raw, air] = await Promise.all([
+    request("https://api.open-meteo.com/v1/forecast?" + query, signal),
+    request(
+      "https://air-quality-api.open-meteo.com/v1/air-quality?" + airQuery,
+      AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+    ).catch(() => []),
+  ]);
+  const data: Data = {};
   places.forEach((p, i) => {
-    const h = (Array.isArray(raw) ? raw[i] : raw).hourly;
+    const row = raw.find((r) => (r.location_id ?? 0) === i);
+    if (!row) return;
+    const aq = air.find((r) => (r?.location_id ?? 0) === i);
+    const aod = new Map<string, number>();
+    if (aq && Array.isArray(aq.hourly?.time)) {
+      aq.hourly.time.forEach((time, index) => {
+        const n = value(aq, "aerosol_optical_depth", "", index);
+        if (n !== null && n >= 0) aod.set(time, n);
+      });
+    }
     const days = (data[p.name] = {} as Data[string]);
-    h.time.forEach((s: string, j: number) => {
-      const [date, time] = s.split("T"),
-        [low, mid, high, rain, wind] = keys.map((k) => h[k]?.[j]);
-      if ([low, mid, high, rain, wind].every(Number.isFinite))
-        (days[date] ??= [])[+time.slice(0, 2)] = { low, mid, high, rain, wind };
+    row.hourly.time.forEach((s, j) => {
+      const [date, time] = s.split("T");
+      const hour = +time.slice(0, 2);
+      for (const model of Object.keys(models) as Model[]) {
+        const read = (key: string, unit: string) =>
+          value(row, `${key}_${models[model]}`, unit, j);
+        const required = keys.map((k, index) => read(k, ["%", "%", "%", "mm", "m/s"][index]));
+        if (!required.every((n): n is number => Number.isFinite(n))) continue;
+        const [low, mid, high, rain, wind] = required;
+        if ([low, mid, high].some(n => n < 0 || n > 100) || rain < 0 || wind < 0) continue;
+        const meters = read("visibility", "m");
+        const pair = ((days[date] ??= [])[hour] ??= {});
+        pair[model] = {
+          low, mid, high, rain, wind,
+          visibilityKm: meters !== null && meters >= 0 ? meters / 1000 : null,
+          temperature: read("temperature_2m", "°C"),
+          dewPoint: read("dew_point_2m", "°C"),
+          aod: aod.get(s) ?? null,
+        };
+      }
     });
   });
   return data;
@@ -114,24 +169,31 @@ export function weather(
   date: string,
   min: number,
   data: Data | null,
+  model: Model = "gfs",
 ): Weather | undefined {
   if (data) {
     const h = Math.floor(min / 60),
       rows = data[p.name]?.[date],
-      a = rows?.[h],
+      a = rows?.[h]?.[model],
       b =
         h === 23
-          ? data[p.name]?.[kst(Date.parse(date + "T15:00Z"))]?.[0]
-          : rows?.[h + 1];
+          ? data[p.name]?.[kst(Date.parse(date + "T15:00Z"))]?.[0]?.[model]
+          : rows?.[h + 1]?.[model];
     if (!a || min % 60 === 0) return a;
     if (!b) return;
     const mix = (x: number, y: number) => x + ((y - x) * (min % 60)) / 60;
+    const optional = (x: number | null, y: number | null) =>
+      x === null || y === null ? null : mix(x, y);
     return {
       low: mix(a.low, b.low),
       mid: mix(a.mid, b.mid),
       high: mix(a.high, b.high),
       rain: b.rain,
       wind: mix(a.wind, b.wind),
+      visibilityKm: optional(a.visibilityKm, b.visibilityKm),
+      temperature: optional(a.temperature, b.temperature),
+      dewPoint: optional(a.dewPoint, b.dewPoint),
+      aod: optional(a.aod, b.aod),
     };
   }
   const i = Math.max(0, spots.findIndex((x) => x.name === p.name) % 4),
@@ -142,52 +204,28 @@ export function weather(
     high: 45 - 17 * v,
     rain: i === 3 && (min < 540 || min >= 900) ? 1 : 0,
     wind: 2 + i + v,
+    visibilityKm: [24, 14, 8, 5][i],
+    temperature: null,
+    dewPoint: null,
+    aod: [0.1, 0.3, 0.5, 0.6][i],
   };
-}
-// ponytail: local clouds only. Revisit thresholds when comparing multiple forecasts.
-export function score(w: Weather) {
-  const cloud = Math.max(w.mid, w.high);
-  const q =
-    4.6 -
-    w.low / 24 +
-    Math.min(0.4, cloud / 70) -
-    Math.max(0, cloud - 65) / 45 -
-    w.rain * 2;
-  return Math.max(
-    1,
-    Math.min(w.rain > 0 ? 2 : w.low > 10 ? 4 : 5, Math.round(q)),
-  );
 }
 export function plan(
   p: Place,
   date: string,
   sunset: boolean,
   data: Data | null,
+  now: number,
 ) {
   const astro = sky(p, date),
     at = sunset ? astro.set : astro.rise;
   const slots = Array.from({ length: 7 }, (_, i) => at - 30 + i * 10).map(
-    (m) => ({ m, w: weather(p, date, m, data) }),
+    (m) => ({
+      m, w: weather(p, date, m, data),
+      ukmo: data ? weather(p, date, m, data, "ukmo") : undefined,
+    }),
   );
-  const ratings = slots.map((s) => (s.w ? score(s.w) : 0));
-  const rating = ratings.includes(0) ? 0 : ratings.slice().sort()[3];
-  let first = 0,
-    len = 0,
-    count = 0;
-  ratings.forEach((n, i) => {
-    count = n >= rating ? count + 1 : 0;
-    if (count > len) {
-      len = count;
-      first = i - count + 1;
-    }
-  });
-  return {
-    p,
-    astro,
-    at,
-    rating,
-    w: slots[3].w,
-    from: slots[first].m,
-    to: slots[first + len - 1].m,
-  };
+  const upcoming = slots.filter((s) => astro.start + s.m * 60000 >= now);
+  const past = upcoming.length === 0;
+  return { p, astro, at, past, ...evaluateWindow(past ? slots : upcoming, at, data !== null) };
 }

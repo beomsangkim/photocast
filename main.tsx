@@ -33,12 +33,15 @@ import {
   plan,
   dir,
   weather,
-  load,
   type Place,
-  type Data,
 } from "./forecast";
 import { Sky, MoonDisk } from "./Sky";
+import { hour, snapshot, updateForecast } from "./forecastCache";
+import { DomesticForecast } from "./DomesticForecast";
 import "./style.css";
+const measure = (n: number | null, unit: string) =>
+  n === null ? "자료 없음" : n.toFixed(1) + unit;
+
 const titles = [
   "판단을 보류했어요",
   "촬영이 어려워요",
@@ -49,7 +52,7 @@ const titles = [
 ];
 function Stars({ n }: { n: number }) {
   return (
-    <span className="stars" aria-label={"5점 중 " + n + "점"}>
+    <span className="stars" role="img" aria-label={`5점 중 ${n}점, ${titles[n]}`}>
       {[1, 2, 3, 4, 5].map((i) => (
         <Star
           key={i}
@@ -93,10 +96,11 @@ function App() {
   const [date, setDate] = useState(today),
     [sunset, mode] = useState(true),
     [lunar, focusMoon] = useState(false);
-  const [sample, demo] = useState(true),
-    [result, set] = useState<{ data: Data; stamp: number } | null>(null),
-    [status, msg] = useState(""),
-    [refresh, retry] = useState(0);
+  const [sample, demo] = useState(false),
+    [result, set] = useState(() => snapshot(places)),
+    [status, setStatus] = useState<"idle" | "loading" | "failed">("idle");
+  const [kmaRefresh, retryKma] = useState(0);
+  const refresh = useRef(() => {});
   const [manual, move] = useState<number | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [error, alert] = useState("");
@@ -105,36 +109,46 @@ function App() {
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
-    if (sample) {
-      set(null);
-      return;
-    }
+    if (sample) return;
     const c = new AbortController();
-    async function reload() {
-      msg("예보를 불러오는 중이에요");
-      try {
-        const data = await load(
-          places,
-          AbortSignal.any([c.signal, AbortSignal.timeout(10000)]),
-        );
-        if (!c.signal.aborted) {
-          set({ data, stamp: Date.now() });
-          msg("");
+    let timer: number;
+    async function reload(force = false) {
+      clearTimeout(timer);
+      const now = Date.now();
+      const { stamps } = snapshot(places);
+      const pending = places.filter(({ name }) =>
+        force || !stamps[name] || kst(stamps[name]) !== kst(now) || now - stamps[name] >= hour,
+      );
+      let failed = false;
+      if (pending.length) {
+        setStatus("loading");
+        try {
+          failed = await updateForecast(
+            pending,
+            AbortSignal.any([c.signal, AbortSignal.timeout(10000)]),
+          );
+        } catch {
+          failed = true;
         }
-      } catch {
-        if (!c.signal.aborted) {
-          set(null);
-          msg("예보를 불러오지 못했어요");
-        }
+        if (c.signal.aborted) return;
       }
+      const next = snapshot(places);
+      set(next);
+      setStatus(failed ? "failed" : "idle");
+      const remaining = Object.values(next.stamps)
+        .map((stamp) => stamp + hour - Date.now())
+        .filter((ms) => ms > 0);
+      timer = window.setTimeout(reload, Math.min(hour, ...remaining));
     }
+    refresh.current = () => reload(true);
+    set(snapshot(places));
     reload();
-    const id = setInterval(reload, 3600000);
     return () => {
-      clearInterval(id);
+      clearTimeout(timer);
       c.abort();
     };
-  }, [places, sample, refresh, today]);
+  }, [places, sample, today]);
+  const stamp = result.stamps[place.name];
   const active = date >= today && date <= kst(now + 172800000);
   const plans = useMemo(
     () =>
@@ -143,34 +157,24 @@ function App() {
           p,
           date,
           sunset,
-          !active ? {} : sample ? null : (result?.data ?? {}),
+          !active ? {} : sample ? null : result.data,
+          now,
         ),
       ),
-    [date, places, sunset, result, sample, active],
+    [date, places, sunset, result, sample, active, now],
   );
-  const { at, astro, rating, w, from, to } = plans.find((x) => x.p === place)!;
+  const { at, astro, rating, note, factor, m, models, agreement, disagreement, from, to, past, missingAir } =
+    plans.find((x) => x.p === place)!;
   const time = manual ?? at + (sunset ? -32 : 32),
     sun = astro.pos(time, Body.Sun),
     moon = astro.pos(time, Body.Moon),
     phase = astro.phase(time);
-  const current = active
-    ? weather(place, date, time, sample ? null : (result?.data ?? {}))
+  const gfs = active
+    ? weather(place, date, time, sample ? null : result.data)
     : undefined;
-  const past = astro.start + to * 60000 < now;
+  const current = gfs ?? (active && !sample
+    ? weather(place, date, time, result.data, "ukmo") : undefined);
   const name = sunset ? "일몰" : "일출";
-  const note = !active
-    ? "이 날짜는 해와 달 정보만 볼 수 있어요."
-    : !rating
-      ? "날씨 정보가 부족해요."
-      : w!.rain > 0
-        ? "비가 예상돼요. 카메라 방수 커버를 챙겨 보세요."
-        : w!.low > 50
-          ? "낮은 구름이 해를 가릴 수 있어요."
-          : w!.low > 24
-            ? "낮은 구름 사이로 해가 보일 수 있어요."
-            : Math.max(w!.mid, w!.high) > 20
-              ? "낮은 구름이 적고, 높은 구름에 빛이 물들 수 있어요."
-              : "맑은 하늘의 색 변화를 담아 보세요.";
   function jump(v: number | null, m = false) {
     move(v);
     focusMoon(m);
@@ -295,13 +299,21 @@ function App() {
         </div>
         {!sample && (
           <aside>
-            {status}{" "}
-            {result &&
-              "예보 조회 " +
-                new Date(result.stamp).toLocaleTimeString("ko-KR", {
+            <span role="status">
+              {status === "loading" && "예보를 불러오는 중이에요. "}
+              {status === "failed" && (stamp
+                ? "갱신하지 못한 장소는 저장된 예보를 표시해요. "
+                : "예보를 불러오지 못했어요. ")}
+              {stamp && (
+                <>예보 조회 {new Date(stamp).toLocaleString("ko-KR", {
                   timeZone: "Asia/Seoul",
-                })}{" "}
-            <button onClick={() => retry(refresh + 1)}>새로고침</button>
+                  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+                })}</>
+              )}
+            </span>
+            <button disabled={status === "loading"} onClick={() => { refresh.current(); retryKma(n => n + 1); }}>
+              새로고침
+            </button>
           </aside>
         )}
         <section className="hero">
@@ -317,7 +329,7 @@ function App() {
               <div className="row">
                 {rating > 0 && <Stars n={rating} />}
                 <small>
-                  {!active ? "천문 정보" : sample ? "예시 날씨" : "Open-Meteo"}{" "}
+                  {!active ? "천문 정보" : sample ? "예시 날씨" : agreement}{" "}
                   · {name} 기준
                 </small>
               </div>
@@ -325,7 +337,7 @@ function App() {
                 {rating >= 4 ? (sunset ? "노을 " : "일출 ") : ""}
                 {active ? titles[rating] : "해와 달의 위치"}
               </h1>
-              <p>{note}</p>
+              <p>{active ? note : "이 날짜는 해와 달 정보만 볼 수 있어요."}</p>
               <div className="facts">
                 <div>
                   <small>{name} 시각</small>
@@ -336,12 +348,14 @@ function App() {
                     <small>
                       {past
                         ? "지난 촬영 시간"
-                        : rating < 3
+                        : from === to
+                          ? "짧은 구간"
+                          : rating < 3
                           ? "살펴본 시간"
                           : "추천 촬영 시간"}
                     </small>
                     <strong>
-                      {clock(from)} – {clock(to)}
+                      {clock(from)}{from !== to && " – " + clock(to)}
                     </strong>
                   </div>
                 )}
@@ -417,6 +431,38 @@ function App() {
             </div>
           </div>
         </section>
+        {active && models.some((model) => model.weather) && (
+          <details className="rating">
+            <summary>
+              {rating ? "별점 근거" : "예보 비교"} · {clock(m)} {factor}
+              {missingAir && " · 탁도 자료 부족"}
+            </summary>
+            {disagreement && <p><b>{clock(disagreement.m)} · {disagreement.conflict}</b></p>}
+            {models.map(({ name, weather: w, rating: n, note }) => (
+              <div className="model" key={name}>
+                <b>{sample ? "예시" : name} · {clock(m)} · {n ? n + "점" : "평가 보류"}</b>
+                {w ? (
+                  <>
+                    <p>구름(낮음·중간·높음) {Math.round(w.low)}% · {Math.round(w.mid)}% · {Math.round(w.high)}%</p>
+                    <p>강수 {w.rain.toFixed(1)} mm · 시정 {measure(w.visibilityKm, " km")} · 탁도 {w.aod?.toFixed(2) ?? "자료 없음"}</p>
+                    <p>{note}</p>
+                  </>
+                ) : <p>이 시각의 자료가 없어요.</p>}
+              </div>
+            ))}
+            {!sample && (
+              <p>미국 GFS와 영국 UKMO를 따로 평가해 시각마다 낮은 쪽을 써요.
+                구간 중 강수 여부가 다르거나 구름량·평가 차이가 크면 최대 4점이에요.
+                두 예보의 일치도는 적중률을 뜻하지 않아요. 대기 탁도는 같은 자료를 사용해요.</p>
+            )}
+            <p>
+              {name} 전후 30분을 10분 간격으로 살펴보고 가운데 등급을 표시해요.
+              진행 중이면 남은 시간만 보고, 그 등급 이상이 가장 오래 이어지는 구간을 보여드려요.
+            </p>
+            <p>시정과 대기 탁도는 더 불리한 쪽만 반영해요.</p>
+            {missingAir && <p>탁도가 없는 시각은 가능한 점수 중 낮은 쪽을 사용했어요.</p>}
+          </details>
+        )}
         <div className="cards">
           {[sun, moon].map((obj, i) => (
             <section key={i}>
@@ -473,13 +519,17 @@ function App() {
               <Cloud />
               시간별 날씨 <small>{clock(time)}</small>
             </h2>
+            {active && !sample && location.protocol !== "file:" && (
+              <DomesticForecast place={place} date={date} time={time} now={now} refresh={kmaRefresh} />
+            )}
             {current ? (
               <>
+                {!sample && <small>촬영 분석 · {gfs ? "GFS" : "UKMO"}</small>}
                 <div className="metrics">
                   {(
                     [
                       [Cloud, "낮은 구름", Math.round(current.low) + "%"],
-                      [CloudRain, "1시간 비", current.rain.toFixed(1) + " mm"],
+                      [CloudRain, "1시간 강수", current.rain.toFixed(1) + " mm"],
                       [Wind, "바람", current.wind.toFixed(1) + " m/s"],
                     ] as const
                   ).map(([Icon, label, val]) => (
@@ -491,13 +541,33 @@ function App() {
                   ))}
                 </div>
                 <details>
-                  <summary>구름 더 보기</summary>중간 높이{" "}
-                  {Math.round(current.mid)}% · 높은 구름{" "}
-                  {Math.round(current.high)}%
+                  <summary>{sample ? "구름 더 보기" : "시정·대기질·이슬점과 구름 더 보기"}</summary>
+                  <p>중간 높이 구름 {Math.round(current.mid)}% · 높은 구름 {Math.round(current.high)}%</p>
+                  {!sample && (
+                    <>
+                      <p>멀리 보이는 거리(시정) {measure(current.visibilityKm, " km")}</p>
+                      <p>기온 {measure(current.temperature, "°C")} · 이슬점 {measure(current.dewPoint, "°C")}</p>
+                      {current.temperature !== null && current.dewPoint !== null && (
+                        <p>
+                          기온과 이슬점 차이는 {Math.abs(current.temperature - current.dewPoint).toFixed(1)}°C예요.
+                          차이가 작을수록 렌즈에 이슬이 맺히기 쉬워요.
+                        </p>
+                      )}
+                      {current.aod === null ? (
+                        <p>대기질 자료가 없어 공기의 맑기를 판단하기 어려워요.</p>
+                      ) : (
+                        <p>
+                          대기 탁도(AOD) {current.aod.toFixed(2)} · 공기 중 입자가 빛을 가리는 정도예요.
+                          값이 클수록 빛을 더 많이 가려요. 넓은 지역의 추정치예요.
+                        </p>
+                      )}
+                      <small>대기질 출처 · <a href="https://open-meteo.com/en/docs/air-quality-api">CAMS Global / Open-Meteo</a></small>
+                    </>
+                  )}
                 </details>
               </>
             ) : (
-              <p>이 시각의 예보가 없어요.</p>
+              <p>이 시각의 촬영 분석용 예보가 없어요.</p>
             )}
           </section>
         </div>
@@ -525,9 +595,8 @@ function App() {
                 {name} {clock(x.at)}
               </span>
               <span>
-                {x.rating
-                  ? "낮은 구름 " + Math.round(x.w!.low) + "%"
-                  : "예보 없음"}
+                {active ? x.factor : "천문 정보"}
+                {active && !sample && <small className="agreement">{x.agreement}</small>}
               </span>
               {x.rating ? <Stars n={x.rating} /> : <span>—</span>}
             </button>

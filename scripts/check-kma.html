@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>PhotoCast · 기상청 연결 확인</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6fa;color:#192237;font:16px/1.65 system-ui,sans-serif;margin:0;padding:5vh 16px;word-break:keep-all}main{max-width:590px;margin:auto;background:white;border:1px solid #dce4ee;border-radius:18px;padding:clamp(16px,5vw,36px)}h1{font-size:24px;margin:8px 0}small{color:#536880}label{display:block;font-weight:600;margin-top:24px}input,button{font:inherit;border-radius:10px;padding:12px;width:100%;margin-top:8px}input{border:1px solid #99afc6}button{background:#154b80;color:white;cursor:pointer;border:none}button:disabled{opacity:.6}output{display:block;white-space:pre-wrap;background:#f0f6fb;padding:14px;border-radius:10px;margin:20px 0;overflow-wrap:anywhere}
+</style>
+<main>
+<small>PhotoCast · 서울 격자 60, 127</small>
+<h1>기상청 연결 확인</h1>
+<p>이 파일은 인증키를 저장하지 않으며 공공데이터포털(apis.data.go.kr)에만 직접 요청합니다. 개인 기기에서 사용하세요.</p>
+<label for="key">공공데이터포털 일반 인증키(Decoding)</label>
+<input id="key" type="password" autocomplete="off" spellcheck="false">
+<button id="run" type="button">단기·초단기예보 확인</button>
+<output id="result" aria-live="polite">결과가 여기에 표시됩니다.</output>
+<small>공유할 때는 위 결과 문구만 복사하세요. 개발자 도구의 요청 주소에는 인증키가 포함될 수 있습니다.</small>
+</main>
+<script>
+const field = document.getElementById("key");
+const output = document.getElementById("result");
+const button = document.getElementById("run");
+async function check(key, now, ultra) {
+  const label = ultra ? "초단기" : "단기";
+  const period = ultra ? 60 : 180;
+  const offset = ultra ? 30 : 120;
+  const kst = Math.floor(now / 60000) + 540;
+  const minute = Math.floor((kst - (ultra ? 15 : 10) - offset) / period) * period + offset;
+  const base = new Date(minute * 60000).toISOString().slice(0,16).replace(/\D/g,"");
+  const args = new URLSearchParams({serviceKey:key,pageNo:1,numOfRows:1000,dataType:"JSON",
+    base_date:base.slice(0,8),base_time:base.slice(8),nx:60,ny:127});
+  const op = ultra ? "getUltraSrtFcst" : "getVilageFcst";
+  const title = label + " · " + base.slice(0,8) + " " + base.slice(8,10) + ":" + base.slice(10) + " KST";
+  let blocked = false;
+  const onBlock = e => { if (e.effectiveDirective === "connect-src") blocked = true; };
+  document.addEventListener("securitypolicyviolation", onBlock);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch("https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/" + op + "?" + args,
+      {credentials:"omit",redirect:"error",cache:"no-store",signal:controller.signal});
+    const json = await res.json().catch(() => ({}));
+    const code = json.response?.header?.resultCode ?? json.OpenAPI_ServiceResponse?.cmmMsgHeader?.returnReasonCode;
+    const items = json.response?.body?.items?.item;
+    const success = res.ok && code === "00" && Array.isArray(items) && items.length > 0;
+    return title + "\nHTTP " + res.status + " · 코드 " + (/^\d{2}$/.test(code) ? code : "미확인") +
+      (success ? " · 예보 수신 성공" : " · 수신 실패");
+  } catch {
+    const reason = controller.signal.aborted ? "15초 시간 초과"
+      : blocked ? "브라우저 콘텐츠 보안 정책으로 연결 차단"
+      : !navigator.onLine ? "기기 오프라인"
+      : "HTTP 응답 확인 불가 · 네트워크 또는 브라우저 접근 제한 가능";
+    return title + "\n" + reason + " (API 오류 코드 미확인)";
+  } finally {
+    clearTimeout(timer);
+    document.removeEventListener("securitypolicyviolation", onBlock);
+  }
+}
+button.onclick = async () => {
+  const key = field.value.trim();
+  field.value = "";
+  if (!key) { output.textContent = "인증키를 입력하세요."; return; }
+  button.disabled = true;
+  output.textContent = "확인 중…";
+  const now = Date.now();
+  const results = await Promise.all([check(key,now,false),check(key,now,true)]);
+  output.textContent = results.join("\n\n");
+  button.disabled = false;
+};
+</script>
+</html>

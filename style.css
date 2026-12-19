@@ -34,6 +34,9 @@ aside {
   align-items: center;
   gap: 9px;
 }
+aside button {
+  flex-shrink: 0;
+}
 button {
   cursor: pointer;
   background: none;
@@ -724,4 +727,35 @@ legend {
   .gallery b {
     font-size: 14px;
   }
+}
+.rating {
+  padding: 10px 18px;
+  background: white;
+  border-radius: 14px;
+  margin-top: 12px;
+  color: #48566c;
+}
+.rating summary {
+  color: #243954;
+  font-weight: 600;
+}
+.model {
+  padding: 10px 0;
+  border-bottom: 1px solid #edf0f4;
+}
+.agreement {
+  display: block;
+  color: #52637c;
+}
+.domestic {
+  margin: 12px 0;
+  padding: 10px 12px;
+  background: #f0f6fb;
+  color: #254760;
+  font-size: 14px;
+  border-radius: 10px;
+}
+.domestic small {
+  display: block;
+  color: #485e72;
 }
