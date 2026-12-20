@@ -1,0 +1,9 @@
+{
+  "install": "touch ~/.bashrc && sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true; NVM_DIR=\"${NVM_DIR:-$HOME/.nvm}\"; [ -s \"$NVM_DIR/nvm.sh\" ] || NVM_DIR=/opt/nvm; if ! node -v 2>/dev/null | grep -q '^v24\\.' && [ -s \"$NVM_DIR/nvm.sh\" ]; then . \"$NVM_DIR/nvm.sh\"; nvm which 24 >/dev/null 2>&1 || NVM_SYMLINK_CURRENT=true nvm install 24; nvm alias default 24; NVM_SYMLINK_CURRENT=true nvm use 24; fi; if [ -x \"$NVM_DIR/current/bin/node\" ] && \"$NVM_DIR/current/bin/node\" -v | grep -q '^v24\\.'; then NODE_BIN=\"$NVM_DIR/current/bin\"; else NODE_BIN=\"$(dirname \"$(command -v node)\")\"; fi; grep -qxF \"export PATH=\\\"$NODE_BIN:\\$PATH\\\"\" ~/.bashrc || echo \"export PATH=\\\"$NODE_BIN:\\$PATH\\\"\" >> ~/.bashrc; npm ci --no-audit --no-fund",
+  "terminals": [
+    {
+      "name": "dev",
+      "command": "npm run dev"
+    }
+  ]
+}
