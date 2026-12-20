@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseKim, parseKimWind } from "./scripts/kim.mjs";
+import { parseKim, parseKimWind } from "../scripts/kim.mjs";
 
 const tm = "2026121918";
 const times = [Date.UTC(2026, 11, 20), Date.UTC(2026, 11, 20, 3)];
@@ -26,8 +26,8 @@ test("KIMG 오류 본문, 다른 발표분, 누락 시각, 중복 층을 거부�
   assert.throws(() => parseKim(response.replace("HCDC", "MCDC"), tm, times));
 });
 
-import handler, { kimWindow } from "./api/kim.js";
-import { utcHour } from "./scripts/kim.mjs";
+import handler, { kimWindow } from "../api/kim.js";
+import { utcHour } from "../scripts/kim.mjs";
 
 const now = Date.parse("2026-12-20T13:00+09:00");
 test("KIM 조회는 KST 오늘부터 모레까지, 해당 시간대 시작 전 발표분으로 제한한다", () => {

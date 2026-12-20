@@ -8,5 +8,5 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["*.tsx", "forecast.ts"]
+  "include": ["src"]
 }

@@ -51,7 +51,7 @@ async function get(url, json = true) {
 }
 
 export async function registeredSpots() {
-  const source = await readFile(new URL("../Scenes.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../src/Scenes.tsx", import.meta.url), "utf8");
   const spots = [...source.matchAll(/^  \["([^"]+)", "[^"]+", "[^"]+", ([\d.]+), ([\d.]+)\],/gm)];
   if (spots.length !== 15) throw Error("check Scenes.tsx spot list");
   return spots.map(([,name,lat,lon]) => ({ name,lat:+lat,lon:+lon }));

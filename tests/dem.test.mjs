@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Refraction } from "astronomy-engine";
-import { createDem, decodeRow, parseHeader, terrainAngle, tileName } from "./scripts/dem.mjs";
-import { readRange, sunrise } from "./scripts/check-dem.mjs";
+import { createDem, decodeRow, parseHeader, terrainAngle, tileName } from "../scripts/dem.mjs";
+import { readRange, sunrise } from "../scripts/check-dem.mjs";
 
 test("한국 GLO-30은 도 단위 남서 모서리로 이름을 정한다", () => {
   assert.equal(tileName(37.99, 127.99), "Copernicus_DSM_COG_10_N37_00_E127_00_DEM");

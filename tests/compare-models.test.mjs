@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fit, scores, totalCloud } from "./scripts/compare-models.mjs";
+import { fit, scores, totalCloud } from "../scripts/compare-models.mjs";
 
 test("KIM 전운량은 전날 같은 UTC 시각과 비율 단위를 확인해 한 번만 환산한다", () => {
   const valid = Date.parse("2026-01-01T09:00:00+09:00");

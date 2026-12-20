@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import handler, { getRun, issue } from "./api/kma.js";
-import { domestic, grid, precipitation } from "./kma.ts";
+import handler, { getRun, issue } from "../api/kma.js";
+import { domestic, grid, precipitation } from "../src/kma.ts";
 
 test("서울과 제주 5km 격자", () => {
   assert.equal(grid(37.5665, 126.978), "nx=60&ny=127");

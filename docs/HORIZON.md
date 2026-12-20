@@ -7,7 +7,7 @@
 
 ## 6-7-1 데이터와 계산 위치
 
-- `Scenes.tsx`의 명소 15개는 빌드 전 같은 계산기로 생성해 정적 JSON으로 번들에 포함한다. 런타임 지형 API 호출은 0회다. 사용자 좌표는 Node의 `/api/horizon`에서만 계산한다. 브라우저는 지평선 결과만 읽는다. DEM 타일 다운로드, 디코딩, IndexedDB 저장을 하지 않는다.
+- `src/Scenes.tsx`의 명소 15개는 빌드 전 같은 계산기로 생성해 정적 JSON으로 번들에 포함한다. 런타임 지형 API 호출은 0회다. 사용자 좌표는 Node의 `/api/horizon`에서만 계산한다. 브라우저는 지평선 결과만 읽는다. DEM 타일 다운로드, 디코딩, IndexedDB 저장을 하지 않는다.
 - 주력은 AWS Copernicus GLO-30 Public COG다. NGII 지면 자료는 사용 조건과 좌표 변환을 확인한 도엽에 한해 정적 사전계산용으로 검토한다. Open-Meteo GLO-90은 한 요청 최대 100좌표의 점 대조용이다.
 - WGS84 위경도와 EGM2008 정표고(m)를 사용한다. 타원체고 h는 같은 좌표의 지오이드고 N을 이용해 H=h−N으로 변환한다. 브라우저 GPS 고도나 고정 한국 보정값을 그대로 쓰지 않는다. 국내 표고 기준도 변환 근거가 없으면 대조값으로만 둔다.
 
@@ -40,7 +40,7 @@ q(x)=\sqrt{r^2-x^2},\quad b(x)=H(A+x/\cos a)-a,\quad
 F=\frac{1}{\pi r^2}\int_{-r}^{r}\operatorname{clamp}(q-b,0,2q)\,dx
 $$
 
-[solar-horizon.mjs](scripts/solar-horizon.mjs)는 원반을 단위 원으로 정규화한다. 방위각 버킷 경계와 각 선분이 원과 만나는 점에서 적분 구간을 나누고, 반원과 직선의 원시함수로 노출 면적을 합산한다. 0 또는 1과의 차이가 10⁻¹²보다 작으면 끝값으로 정리한다. F>0인 구간과 F=1인 구간을 각각 기록한다. 원반을 걸치는 지형에 결측이 있으면 F는 null이다.
+[solar-horizon.mjs](../scripts/solar-horizon.mjs)는 원반을 단위 원으로 정규화한다. 방위각 버킷 경계와 각 선분이 원과 만나는 점에서 적분 구간을 나누고, 반원과 직선의 원시함수로 노출 면적을 합산한다. 0 또는 1과의 차이가 10⁻¹²보다 작으면 끝값으로 정리한다. F>0인 구간과 F=1인 구간을 각각 기록한다. 원반을 걸치는 지형에 결측이 있으면 F는 null이다.
 
 시간은 1초 간격으로 검사하고 상태 변화는 50ms 이내로 이분 탐색한다. 1초보다 짧게 나타났다 사라지는 구간은 누락될 수 있다. 내부 계산 정밀도는 현장 예측 정확도와 다르다. 오전의 edge와 whole은 각각 처음 일부가 보이는 순간과 처음 완전히 보이는 순간이다. 오후에는 마지막 일부 노출 종료와 마지막 완전 노출 종료를 뜻한다. visible, full, missing 배열은 모든 구간의 시작과 끝을 Unix 밀리초로 저장한다. 반일에 결측이 있거나 탐색 범위를 벗어난 대표 시각은 null로 남긴다.
 
@@ -62,7 +62,7 @@ Sky.tsx 일러스트는 유지한다. 별도 ‘지형 능선과 태양 경로�
 
 ~~~sh
 node scripts/check-dem.mjs
-node --test *.test.mjs
+npm test
 npm run build
 ~~~
 
@@ -155,7 +155,7 @@ node --use-env-proxy scripts/check-horizon.mjs ../dem-cache --collect
 node scripts/check-horizon.mjs ../dem-cache > ../horizon-local.json
 node --use-env-proxy scripts/check-horizon.mjs ../dem-cache --live-near > ../horizon.json
 node --use-env-proxy scripts/check-horizon.mjs ../dem-cache --origins > ../origins.json
-node --test *.test.mjs
+npm test
 npm run build
 ~~~
 
@@ -268,7 +268,7 @@ $$
 
 ~~~sh
 node scripts/check-horizon.mjs ../dem-cache --solar 2026-03-20 > ../solar-day.json
-node --test solar-horizon.test.mjs
+node --test tests/solar-horizon.test.mjs
 ~~~
 
 ### 6개 지점 시각 비교
@@ -287,6 +287,6 @@ node --test solar-horizon.test.mjs
 ### 해석과 한계
 
 - 60·90·100m 제외 반경별로 다시 계산했다. 한라산의 첫 노출은 각각 07:22:52, 06:48:48, 06:48:48이다. 약 34분 차이가 있어 단일 시각으로 확정하기 어렵다. 나머지 5곳은 이 날짜에 첫 노출·마지막 소실 시각이 같았다. JSON의 cutoffRange는 이 세 조건의 범위이며 확률이나 신뢰구간이 아니다.
-- 각 지점의 오전·오후에 한 번씩 연속 노출이 계산됐다. 재차폐는 91° 부근에 가상 능선을 둔 [테스트](solar-horizon.test.mjs)로 별도 확인했다. 위치와 날짜가 달라지면 구간 수가 달라질 수 있다.
+- 각 지점의 오전·오후에 한 번씩 연속 노출이 계산됐다. 재차폐는 91° 부근에 가상 능선을 둔 [테스트](../tests/solar-horizon.test.mjs)로 별도 확인했다. 위치와 날짜가 달라지면 구간 수가 달라질 수 있다.
 - maxRangeLimit은 지평선 전체에 대한 경고다. 특정 태양 방향에서 실제로 100km 밖의 능선이 가렸다고 단정하지 않는다. 특히 한라산 서쪽은 탐색 경계에 닿아 미확인 해상을 0m로 연장하지 않았다. lowSunRefraction은 노출 경계의 기하 고도가 −1° 미만임을 뜻한다.
 - 해면에서도 태양 고도 보정식과 원점 높이, 지형 표본이 천문 기준과 달라 작은 시각 차이가 날 수 있다. 원점·지형·굴절의 불확실성은 별도 검증이 필요하다.

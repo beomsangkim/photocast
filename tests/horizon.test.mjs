@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deflateSync } from "node:zlib";
-import { createDem, decodeBlockFloat32, gridPoint, parseHeader, terrainAngle, tileName } from "./scripts/dem.mjs";
+import { createDem, decodeBlockFloat32, gridPoint, parseHeader, terrainAngle, tileName } from "../scripts/dem.mjs";
 import { blocksFor, computeHorizon, decodeHorizon, encodeHorizon, inspectOrigin, loadBlocks,
-  localPoint, maxLevel, ridgeHeight, sampleHorizon } from "./scripts/horizon.mjs";
+  localPoint, maxLevel, ridgeHeight, sampleHorizon } from "../scripts/horizon.mjs";
 
 const lat = 37, lon = 127, x = lon*3600, y = lat*3600;
 const options = { lat, lon, maxM: 1500, upperM: 1000 };

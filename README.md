@@ -63,14 +63,14 @@ KMA_SERVICE_KEY=
 ### 테스트와 빌드
 
 ```sh
-node --test *.test.mjs
+npm test
 npm run build
 npx vite preview
 ```
 
 `npm run build`는 TypeScript 검사 후 Vite로 `dist/index.html`을 생성한다. 개발 서버와 미리보기 서버는 [vite.config.js](vite.config.js)에서 기상청 API 경로를 연결한다.
 
-정적 HTML에 Node 서버와 인증키가 포함되지는 않는다. 기상청 기능까지 배포하려면 같은 출처의 `/api/kma`와 `/api/kim`에 [Node 핸들러](api/)를 연결하고 [KIM 처리 모듈](scripts/kim.mjs)과 서버 환경 변수를 제공해야 한다.
+정적 HTML에 Node 서버와 인증키가 포함되지는 않는다. 기상청 기능까지 배포하려면 같은 출처의 `/api/kma`와 `/api/kim`에 [Node 핸들러](api)를 연결하고 [KIM 처리 모듈](scripts/kim.mjs)과 서버 환경 변수를 제공해야 한다.
 
 ## 구현 현황
 
@@ -129,16 +129,30 @@ flowchart TD
   end
 ```
 
+### 저장소 구조
+
+```text
+photocast/
+├── src/        웹앱 화면, 천문 계산, 예보 처리와 촬영 판정
+├── api/        기상청 요청을 중계하는 Node.js 핸들러
+├── scripts/    기상 자료 검증, 지형 계산과 서버 공용 모듈
+├── tests/      네트워크 없이 실행하는 회귀·단위 테스트
+├── docs/       기획, 판정 근거, 지형 설계와 검증 기록
+└── index.html  웹앱 진입점
+```
+
+명령은 저장소 루트에서 실행한다. 전체 테스트는 `npm test`, 개별 테스트는 `node --test tests/rating.test.mjs`처럼 실행한다.
+
 ### 기술과 코드 구조
 
 | 역할 | 기술·주요 파일 |
 |---|---|
-| 화면과 상태 | React 19, TypeScript, CSS, Lucide · [main.tsx](main.tsx), [style.css](style.css) |
-| 천문·예보 처리 | astronomy-engine, Fetch API · [forecast.ts](forecast.ts), [forecastCache.ts](forecastCache.ts) |
-| 촬영 판정 | 모델별 평가와 구간 선택 · [rating.ts](rating.ts) |
-| 하늘·풍경 표현 | SVG 일러스트와 궤적 · [Sky.tsx](Sky.tsx), [Scenes.tsx](Scenes.tsx), [Landscape.tsx](Landscape.tsx), [Terrain.tsx](Terrain.tsx) |
-| 국내 예보 | 위경도와 5km 격자 변환, 시각별 강수 선택 · [kma.ts](kma.ts), [DomesticForecast.tsx](DomesticForecast.tsx), [api/kma.js](api/kma.js) |
-| 구름과 바람 | [SunClouds.tsx](SunClouds.tsx), [CloudMotion.tsx](CloudMotion.tsx), [api/kim.js](api/kim.js), [scripts/kim.mjs](scripts/kim.mjs) |
+| 화면과 상태 | React 19, TypeScript, CSS, Lucide · [main.tsx](src/main.tsx), [style.css](src/style.css) |
+| 천문·예보 처리 | astronomy-engine, Fetch API · [forecast.ts](src/forecast.ts), [forecastCache.ts](src/forecastCache.ts) |
+| 촬영 판정 | 모델별 평가와 구간 선택 · [rating.ts](src/rating.ts) |
+| 하늘·풍경 표현 | SVG 일러스트와 궤적 · [Sky.tsx](src/Sky.tsx), [Scenes.tsx](src/Scenes.tsx), [Landscape.tsx](src/Landscape.tsx), [Terrain.tsx](src/Terrain.tsx) |
+| 국내 예보 | 위경도와 5km 격자 변환, 시각별 강수 선택 · [kma.ts](src/kma.ts), [DomesticForecast.tsx](src/DomesticForecast.tsx), [api/kma.js](api/kma.js) |
+| 구름과 바람 | [SunClouds.tsx](src/SunClouds.tsx), [CloudMotion.tsx](src/CloudMotion.tsx), [api/kim.js](api/kim.js), [scripts/kim.mjs](scripts/kim.mjs) |
 | 지형 분석 | Node.js, HTTP Range, GeoTIFF, zlib · [dem.mjs](scripts/dem.mjs), [horizon.mjs](scripts/horizon.mjs), [solar-horizon.mjs](scripts/solar-horizon.mjs) |
 | 빌드와 테스트 | Vite 8, vite-plugin-singlefile, TypeScript, Node 내장 테스트 러너 · [package.json](package.json) |
 
@@ -195,7 +209,7 @@ flowchart TD
 
 위 사례에서 중앙 등급은 5점이고 추천 구간은 **일몰 20분 전부터 10분 후까지**다. 첫 시각에 이견이 있다면 구간의 최종 표시만 4점으로 제한한다. 추천 구간은 그대로 유지한다. AOD 누락에 따른 구간 상한도 같은 순서로 적용한다.
 
-자세한 식, 이견 임계값과 결측 처리는 [LOGIC.md](LOGIC.md)와 [판정 회귀 테스트](rating.test.mjs)에 정리했다.
+자세한 식, 이견 임계값과 결측 처리는 [LOGIC.md](docs/LOGIC.md)와 [판정 회귀 테스트](tests/rating.test.mjs)에 정리했다.
 
 ## 구름과 지형을 해석하는 방법
 
@@ -209,9 +223,9 @@ flowchart TD
 
 | 검증 대상 | 확인한 결과 | 해석할 때 주의할 점 |
 |---|---|---|
-| [전운량 예보](VALIDATION.md) | 서울·인천의 24시간 전 예보 109개 공통 표본을 비교했다. 마지막 4일의 평균절대오차는 GFS·UKMO 평균 16.75%p, KIM 포함 세 모델 평균 14.05%p였다. | 짧은 기간과 두 지역의 전운량 결과다. 촬영 별점에 세 모델 가중치를 적용하지 않았다. |
-| [지평선 계산](HORIZON.md) | 6개 후보지 × 3,600방향에서 가지치기 전후 각도와 거리가 모두 일치했다. 원거리 최대값 방식의 최대 각도 차이는 약 0.13°였다. | 계산 방식 사이의 차이다. 실제 능선과의 오차는 별도 검증이 필요하다. |
-| [태양 원반 노출](solar-horizon.test.mjs) | 수평·경사 능선, 재차폐, 굴절 경계와 결측 처리를 테스트했다. 한라산 사례는 근거리 제외 반경에 따라 첫 노출 시각이 약 34분 달라졌다. | 명소의 대표 좌표와 카메라 위치가 다를 수 있다. 해발고도와 가까운 장애물을 확인해야 한다. |
+| [전운량 예보](docs/VALIDATION.md) | 서울·인천의 24시간 전 예보 109개 공통 표본을 비교했다. 마지막 4일의 평균절대오차는 GFS·UKMO 평균 16.75%p, KIM 포함 세 모델 평균 14.05%p였다. | 짧은 기간과 두 지역의 전운량 결과다. 촬영 별점에 세 모델 가중치를 적용하지 않았다. |
+| [지평선 계산](docs/HORIZON.md) | 6개 후보지 × 3,600방향에서 가지치기 전후 각도와 거리가 모두 일치했다. 원거리 최대값 방식의 최대 각도 차이는 약 0.13°였다. | 계산 방식 사이의 차이다. 실제 능선과의 오차는 별도 검증이 필요하다. |
+| [태양 원반 노출](tests/solar-horizon.test.mjs) | 수평·경사 능선, 재차폐, 굴절 경계와 결측 처리를 테스트했다. 한라산 사례는 근거리 제외 반경에 따라 첫 노출 시각이 약 34분 달라졌다. | 명소의 대표 좌표와 카메라 위치가 다를 수 있다. 해발고도와 가까운 장애물을 확인해야 한다. |
 
 ### 지형 계산 재현
 
@@ -227,7 +241,7 @@ node scripts/check-horizon.mjs ../dem-cache > ../horizon.json
 node scripts/check-horizon.mjs ../dem-cache --solar 2026-03-20 > ../solar-day.json
 ```
 
-환경 프록시를 사용하는 Node.js 24 환경에서는 네트워크 명령에 `node --use-env-proxy`를 사용한다. 원본 범위, 자료 이용 조건, 캐시 구조와 결과 필드의 의미는 [HORIZON.md](HORIZON.md)를 참고한다.
+환경 프록시를 사용하는 Node.js 24 환경에서는 네트워크 명령에 `node --use-env-proxy`를 사용한다. 원본 범위, 자료 이용 조건, 캐시 구조와 결과 필드의 의미는 [HORIZON.md](docs/HORIZON.md)를 참고한다.
 
 ## 로드맵
 
@@ -244,12 +258,12 @@ node scripts/check-horizon.mjs ../dem-cache --solar 2026-03-20 > ../solar-day.js
 
 | 문서 | 어떤 내용을 찾을 때 읽는가 |
 |---|---|
-| [DEVELOPMENT.md](DEVELOPMENT.md) | 제품 방향, 사용자 흐름, 구현 원칙과 개발 계획 |
-| [LOGIC.md](LOGIC.md) | 별점 수식, 근거 선택, 예보 이견과 결측 처리 |
-| [HORIZON.md](HORIZON.md) | DEM, 지평선, 태양 원반 노출 계산식과 실측 벤치마크 |
-| [VALIDATION.md](VALIDATION.md) | GFS·UKMO·KIM 전운량 예보와 관측값의 비교 방법 |
-| [LANDSCAPES.md](LANDSCAPES.md) | 장소별 풍경 일러스트의 구성과 제작 기준 |
-| [HANDOFF.md](HANDOFF.md) | 다음 개발 세션을 위한 실행·인증·점검 순서 |
+| [DEVELOPMENT.md](docs/DEVELOPMENT.md) | 제품 방향, 사용자 흐름, 구현 원칙과 개발 계획 |
+| [LOGIC.md](docs/LOGIC.md) | 별점 수식, 근거 선택, 예보 이견과 결측 처리 |
+| [HORIZON.md](docs/HORIZON.md) | DEM, 지평선, 태양 원반 노출 계산식과 실측 벤치마크 |
+| [VALIDATION.md](docs/VALIDATION.md) | GFS·UKMO·KIM 전운량 예보와 관측값의 비교 방법 |
+| [LANDSCAPES.md](docs/LANDSCAPES.md) | 장소별 풍경 일러스트의 구성과 제작 기준 |
+| [HANDOFF.md](docs/HANDOFF.md) | 다음 개발 세션을 위한 실행·인증·점검 순서 |
 
 ## 라이선스와 자료 출처
 

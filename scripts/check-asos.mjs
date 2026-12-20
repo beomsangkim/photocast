@@ -1,6 +1,6 @@
 // Node 24: node --use-env-proxy scripts/check-asos.mjs [YYYY-MM-DD] [108|112]
 import { getRun } from "../api/kma.js";
-import { grid } from "../kma.ts";
+import { grid } from "../src/kma.ts";
 
 export const stations = {
   108: ["서울", 37.57142, 126.9658],

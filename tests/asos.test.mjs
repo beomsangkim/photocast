@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { observations, sky, compare } from "./scripts/check-asos.mjs";
+import { observations, sky, compare } from "../scripts/check-asos.mjs";
 
 test("관측 표에서 날짜·지점을 구분하고 운량 공란은 맑음으로 세지 않는다", () => {
   const row = (day, station, cloud) => `<tr>

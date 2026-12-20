@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Atmosphere, Refraction } from "astronomy-engine";
-import { apparentAltitude, diskFraction, exposureWindows, solarDay } from "./scripts/solar-horizon.mjs";
+import { apparentAltitude, diskFraction, exposureWindows, solarDay } from "../scripts/solar-horizon.mjs";
 
 function flat(height) {
   return { lat:37.5, lon:127, groundM:0, cameraM:1.5, flags:[],

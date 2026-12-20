@@ -4,8 +4,8 @@ import { createServer } from "vite";
 
 const vite = await createServer({ cacheDir: "node_modules/.vite-rating-test", server: { middlewareMode: true, hmr: false } });
 after(() => vite.close());
-const { assess, evaluateWindow, cloudScene, skyClarity, distantView } = await vite.ssrLoadModule("/rating.ts");
-const { defaults, load, plan, sky, weather, airFlow, cloudTrend, glowCover, glowWindow, sunPath, solarRay, loadSunPath } = await vite.ssrLoadModule("/forecast.ts");
+const { assess, evaluateWindow, cloudScene, skyClarity, distantView } = await vite.ssrLoadModule("/src/rating.ts");
+const { defaults, load, plan, sky, weather, airFlow, cloudTrend, glowCover, glowWindow, sunPath, solarRay, loadSunPath } = await vite.ssrLoadModule("/src/forecast.ts");
 
 const clear = { low: 0, mid: 0, high: 0, rain: 0, wind: 2, visibilityKm: 30, aod: 0.1 };
 const score = (values) => assess({ ...clear, ...values }).rating;
@@ -372,7 +372,7 @@ test("계획은 주입한 천문 정보를 시간·촬영 목적 변경에도 �
 });
 
 test("기상청 격자별 갱신은 같은 버킷을 공유하고 6시간 밖에서는 단기만 조회한다", async t => {
-  const { createGridLoader, domesticSchedule } = await vite.ssrLoadModule("/DomesticForecast.tsx");
+  const { createGridLoader, domesticSchedule } = await vite.ssrLoadModule("/src/DomesticForecast.tsx");
   const load = createGridLoader();
   const calls = [];
   t.mock.method(globalThis, "fetch", async url => {
@@ -398,7 +398,7 @@ test("기상청 격자별 갱신은 같은 버킷을 공유하고 6시간 밖에
 });
 
 test("KIM은 같은 발표 주기의 재개와 동시 요청을 공유하며 실패 후 다시 조회한다", async t => {
-  const { loadKim } = await vite.ssrLoadModule("/CloudMotion.tsx");
+  const { loadKim } = await vite.ssrLoadModule("/src/CloudMotion.tsx");
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () => {
     calls++;

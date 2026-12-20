@@ -8,7 +8,7 @@ Node.js 24에서 다음 순서로 실행한다. 의존성이 이미 설치돼 �
 
 ```sh
 npm ci
-node --test *.test.mjs
+npm test
 npm run build
 npm run dev
 ```
@@ -21,9 +21,9 @@ npm run dev
 
 | 범위 | 파일과 확인 사항 |
 |---|---|
-| 5-1~5-4 국내 예보·모델 비교 | `api/kma.js`, `kma.ts`, `DomesticForecast.tsx`, `rating.ts`. 같은 시각 두 모델의 반올림 전 점수를 평균하고 강수와 시야 제약을 별도로 확인한다. |
-| 6-1~6-4 구름과 직사광 | `forecast.ts`, `rating.ts`, `SunClouds.tsx`. 일출·일몰 전후의 거리별 구름과 가상 5·10km 구름의 조명 시간대를 표시한다. |
-| 6-5~6-5-3 구름 변화·KIM | `CloudMotion.tsx`, `api/kim.js`, `scripts/kim.mjs`. 기상청 강수는 별점 상한에 반영한다. KIM 바람·층별 운량은 비교용이다. 기상청 바람 조회가 실패해도 기존 두 모델을 유지한다. |
+| 5-1~5-4 국내 예보·모델 비교 | `api/kma.js`, `src/kma.ts`, `src/DomesticForecast.tsx`, `src/rating.ts`. 같은 시각 두 모델의 반올림 전 점수를 평균하고 강수와 시야 제약을 별도로 확인한다. |
+| 6-1~6-4 구름과 직사광 | `src/forecast.ts`, `src/rating.ts`, `src/SunClouds.tsx`. 일출·일몰 전후의 거리별 구름과 가상 5·10km 구름의 조명 시간대를 표시한다. |
+| 6-5~6-5-3 구름 변화·KIM | `src/CloudMotion.tsx`, `api/kim.js`, `scripts/kim.mjs`. 기상청 강수는 별점 상한에 반영한다. KIM 바람·층별 운량은 비교용이다. 기상청 바람 조회가 실패해도 기존 두 모델을 유지한다. |
 | 6-5-4 검증 | `scripts/compare-models.mjs`. 서울·인천의 공통 관측 시각에서 검증한다. ASOS API 접근 제한으로 날씨누리 도시별관측을 사용했다. 표 형식이 바뀌면 `scripts/check-asos.mjs`를 먼저 확인한다. |
 | 6-6 전운량·대기 투명도 | 전운량과 층별 피복률을 대조한다. 시간별 예보에 탁도와 원경을 구분하고 일출·일몰 근처의 정시 직달일사량을 별점 근거에 표시한다. |
 | 6-7-1~3 지평선·원반 노출 | [HORIZON.md](HORIZON.md)의 명령으로 DEM을 수집하고 지형 보정 시각을 재현한다. 지형 계산기는 웹앱과 분리되어 있다. |
