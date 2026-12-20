@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import handler, { issue } from "./api/kma.js";
+import handler, { getRun, issue } from "./api/kma.js";
 import { domestic, grid, precipitation } from "./kma.ts";
 
 test("서울과 제주 5km 격자", () => {
@@ -119,4 +119,71 @@ test("기상청 강수 판정은 정시 직후부터 다음 누적 시간을 쓴
   }}};
   assert.equal(precipitation(runs,"2026-12-31",1380).wet,false);
   assert.equal(precipitation(runs,"2026-12-31",1381).lower,1);
+});
+
+function okRun() {
+  const item = [{ fcstDate: "20261220", fcstTime: "1000", category: "PTY", fcstValue: "0" }];
+  return Response.json({ response: { header: { resultCode: "00" }, body: { items: { item } } } });
+}
+
+test("동일 격자 요청을 공유하고 HTTP 오류 코드와 예외를 캐시하지 않는다", async t => {
+  const now = Date.parse("2026-12-20T09:00+09:00");
+  const get = () => getRun(true, "test", 74, 78, false, now);
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) return Response.json({ result: { status: 403 } });
+    if (calls === 2) throw Error("offline");
+    return okRun();
+  });
+  assert.deepEqual(await Promise.all([get(), get()]), [{code:"403"}, {code:"403"}]);
+  await assert.rejects(get(), /offline/);
+  const [a, b] = await Promise.all([get(), get()]);
+  assert.equal(a, b);
+  assert.equal(await get(), a);
+  assert.equal(calls, 3);
+});
+
+test("오래된 초단기 요청 실패가 새 버킷을 지우지 않는다", async t => {
+  const now = Date.parse("2026-12-20T09:04+09:00");
+  const get = offset => getRun(true, "test", 75, 78, true, now + offset);
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => ++calls === 1 ? pending.promise : okRun());
+  const first = get(0);
+  const current = await get(60000);
+  pending.reject(Error("late"));
+  await assert.rejects(first, /late/);
+  assert.equal(await get(60000), current);
+  assert.equal(calls, 2);
+});
+
+test("초단기 10분 갱신이 같은 격자 수만큼만 캐시를 점유한다", async t => {
+  const now = Date.parse("2026-12-20T08:15+09:00");
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; return okRun(); });
+  const get = (x, ultra, i) => getRun(true,"test",x,100,ultra,now+i*600000);
+  const short = await get(1,false,0);
+  for (let i=0; i<14; i++) for (let x=1; x<=10; x++) await get(x,true,i);
+  assert.equal(await get(1,false,13), short);
+  assert.equal(calls, 141);
+  assert.notEqual(await get(1,false,18), short);
+});
+
+test("먼 날짜의 단기 전용 요청은 초단기 API를 호출하지 않는다", async t => {
+  const saved = process.env.KMA_HUB_AUTH_KEY;
+  process.env.KMA_HUB_AUTH_KEY = "test";
+  t.after(() => {
+    if (saved === undefined) delete process.env.KMA_HUB_AUTH_KEY;
+    else process.env.KMA_HUB_AUTH_KEY = saved;
+  });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(new URL(url).pathname.split("/").pop());
+    return okRun();
+  });
+  const res = { setHeader() {}, end(s) { this.body = JSON.parse(s); } };
+  await handler({ method: "GET", url: "/api/kma?nx=65&ny=80&shortOnly=1" }, res);
+  assert.deepEqual(calls, ["getVilageFcst"]);
+  assert.equal(res.body.ultra, null);
 });

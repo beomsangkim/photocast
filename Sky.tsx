@@ -60,18 +60,20 @@ export function Sky({
   place,
   w,
   astro,
-  time,
+  sun,
+  moon,
+  phase,
   lunar,
 }: {
   place: Place;
   w?: Weather;
   astro: ReturnType<typeof sky>;
-  time: number;
+  sun: Pos;
+  moon: Pos;
+  phase: { f: number };
   lunar: boolean;
 }) {
-  const sun = astro.pos(time, Body.Sun),
-    moon = astro.pos(time, Body.Moon),
-    target = lunar ? moon : sun;
+  const target = lunar ? moon : sun;
   const night = sun.alt < -6,
     day = sun.alt > 15;
   const { scene, type } = sceneFor(place);
@@ -197,7 +199,7 @@ export function Sky({
       >
         {target.alt >= 0 &&
           (lunar ? (
-            <MoonDisk sun={sun} moon={moon} f={astro.phase(time).f} size={40} />
+            <MoonDisk sun={sun} moon={moon} f={phase.f} size={40} />
           ) : (
             <i style={{ opacity: 1 - cover * 0.78 }} />
           ))}

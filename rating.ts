@@ -20,17 +20,46 @@ const hold = (note: string) => ({ rating: 0, points: 0, note, factor: "판단 �
 // 각 층을 같은 평면에 투영한 피복률로 가정한다. 층간 겹침은 예보에 없다.
 // 위쪽 구름 중 하층운과 겹치지 않는 면적 (M ∪ H) \ L 의 가능한 최솟값·최댓값.
 // https://confluence.ecmwf.int/spaces/FUG/pages/673550490/Section%2B2A.1.5.2%2BClouds
-export function cloudScene({ low, mid, high }: Pick<Weather, "low" | "mid" | "high">) {
-  const min = Math.max(0, Math.max(mid, high) - low);
-  const max = Math.min(100 - low, mid + high);
-  const open = low + mid + high < 100;
+export function cloudScene({ low, mid, high, total }: Pick<Weather, "low" | "mid" | "high" | "total">) {
+  // 같은 면에 투영했다면 max(L,M,H) ≤ 전운량 ≤ min(100,L+M+H).
+  // 모델의 층 구분·반올림 때문에 맞지 않는 전운량은 겹침 추정에 쓰지 않는다.
+  const lower = Math.max(low, mid, high);
+  const upper = Math.min(100, low + mid + high);
+  const valid = total != null && Number.isFinite(total) && total >= 0 && total <= 100;
+  const consistent = valid && total >= lower && total <= upper;
+  const min = (consistent ? total : lower) - low;
+  const max = (consistent ? total : upper) - low;
+  const gapMin = 100 - (consistent ? total : upper);
+  const gapMax = 100 - (consistent ? total : lower);
+  const open = gapMin > 0 && total !== 100;
   const layer = mid === high ? "중·상층" : mid > high ? "중층" : "상층";
-  const note = low === 100 ? "낮은 구름이 하늘을 덮어 위쪽 구름을 보기 어려워요."
-    : !max ? "구름이 없는 곳에서 하늘의 색 변화와 실루엣을 담아 보세요."
+  const note = valid && !consistent ? "전운량이 층별 범위를 벗어나 구름의 겹침을 판단하기 어려워요."
+    : low === 100 ? "낮은 구름이 하늘을 덮어 위쪽 구름을 보기 어려워요."
+    : !mid && !high ? "구름이 없는 곳에서 하늘의 색 변화와 실루엣을 담아 보세요."
+    : !max ? "중·상층 구름이 낮은 구름에 가려져요."
     : !min ? "낮은 구름에 위쪽 구름이 가릴 수 있어요. 구름 사이의 틈을 살펴보세요."
     : !open ? "해 쪽에 틈이 생기면 넓은 구름에 빛이 물들 수 있어요."
     : layer + " 구름에 빛이 닿으면 하늘의 색과 구름결을 함께 담을 수 있어요.";
-  return { min, max, open, note };
+  return { min, max, gapMin, gapMax, open, note, consistent };
+}
+
+// CAMS는 연직 대기 전체, 모델별 시정은 수평 방향이다. 한쪽으로 다른 쪽을 추정하지 않는다.
+export function skyClarity(aod: number | null) {
+  if (aod === null || !Number.isFinite(aod) || aod < 0) return null;
+  return {
+    haze: aod <= rules.clearAod ? "낮음" : aod >= rules.hazyAod ? "높음" : "중간",
+    // 550 nm 연직 경로에서 에어로졸만 고려한 직달광 투과율.
+    transmission: Math.exp(-aod),
+    loss: rules.aodLoss * ramp((aod - rules.clearAod) / (rules.hazyAod - rules.clearAod)),
+  };
+}
+
+export function distantView(km: number | null) {
+  if (km === null || !Number.isFinite(km) || km < 0) return null;
+  return {
+    clarity: km >= rules.clearKm ? "양호" : km <= rules.poorKm ? "매우 제한적" : "제한적",
+    loss: rules.visibilityLoss * ramp((rules.clearKm - km) / (rules.clearKm - rules.poorKm)),
+  };
 }
 
 export function assess(w?: Weather, comparing = false) {
@@ -38,24 +67,25 @@ export function assess(w?: Weather, comparing = false) {
       !Number.isFinite(w.rain) || w.rain < 0)
     return hold("구름이나 강수 예보가 부족해요.");
   const km = w.visibilityKm;
-  if (km === null || !Number.isFinite(km) || km < 0)
+  const view = distantView(km);
+  if (km === null || !view)
     return hold("멀리 보이는 거리 예보가 부족해요.");
 
   const r = rules;
   const scene = cloudScene(w);
   const low = w.low / r.lowPerStar;
   const rain = w.rain / r.rainPerStar;
-  const visibility = r.visibilityLoss * ramp((r.clearKm - km) / (r.clearKm - r.poorKm));
+  const visibility = view.loss;
   // 탁도 누락 시 가능한 점수 하한을 쓴다. 나쁜 관측값을 빼도 추천이 강해지지 않는다.
   const aod = w.aod;
-  const unknown = aod === null || !Number.isFinite(aod) || aod < 0;
-  const haze = unknown ? r.aodLoss :
-    r.aodLoss * ramp((aod - r.clearAod) / (r.hazyAod - r.clearAod));
+  const sky = skyClarity(aod);
+  const unknown = aod === null || !sky;
+  const haze = sky?.loss ?? r.aodLoss;
   const raw = 5 - low - rain - Math.max(visibility, haze);
   const cap = w.rain >= r.wet || km <= r.poorKm ? r.severeCap
     : comparing && scene.open && !unknown && !w.rain ? 5 : r.singleCap;
-  const points = Math.max(1, Math.min(cap, raw));
-  const rating = Math.round(points);
+  const points = Math.max(1, Math.min(5, raw));
+  const rating = Math.min(cap, Math.round(points));
 
   const worst = Math.max(low, rain, visibility, haze);
   if (w.rain >= r.wet || (rain > 0 && rain === worst))
@@ -65,7 +95,7 @@ export function assess(w?: Weather, comparing = false) {
   if (haze > 0 && haze === worst)
     return unknown
       ? { rating, points, factor: "탁도 자료 없음", note: "대기 탁도 자료가 없어 별점을 보수적으로 잡았어요." }
-      : { rating, points, factor: `탁도 ${aod.toFixed(2)}`, note: "공기 중 입자 때문에 먼 풍경의 대비가 약해질 수 있어요." };
+      : { rating, points, factor: `탁도 ${aod.toFixed(2)}`, note: "공기 중 입자 때문에 하늘의 색이 옅어질 수 있어요." };
   const factor = `낮은 구름 ${Math.round(w.low)}%`;
   return { rating, points, factor, note: w.low >= r.lowPerStar
     ? "낮은 구름이 해를 가릴 수 있어요. 구름 사이의 틈을 살펴보세요."
@@ -101,28 +131,33 @@ function compare({ m, w, ukmo, kma }: Slot, paired: boolean) {
     >= (rules.clearKm - rules.poorKm) / rules.visibilityLoss; // 시정 감점 1점 차이
   const lowGap = Math.abs(w.low - ukmo.low) >= rules.cloudGap;
   const domesticGap = kma && (kma.wet !== (w.rain > 0) || kma.wet !== (ukmo.rain > 0)
-    || (strong && !wet));
+    || (kma.wet && strong !== wet));
   const rainGap = domesticGap || (w.rain > 0) !== (ukmo.rain > 0) ||
     (w.rain >= rules.wet) !== (ukmo.rain >= rules.wet) ||
     Math.abs(w.rain - ukmo.rain) >= rules.rainPerStar;
   let conflict = "";
   if (rainGap)
-    conflict = `강수 예보가 달라요. GFS ${w.rain} mm · UKMO ${ukmo.rain} mm` +
+    conflict = `강수 예보가 달라요. GFS ${w.rain.toFixed(1)} mm · UKMO ${ukmo.rain.toFixed(1)} mm` +
       (kma ? ` · 기상청 ${kma.label} ${kma.text}` : "");
   else if (visibilityGap || (w.visibilityKm! <= rules.poorKm) !== (ukmo.visibilityKm! <= rules.poorKm))
-    conflict = `시정이 달라요. GFS ${w.visibilityKm} km · UKMO ${ukmo.visibilityKm} km`;
+    conflict = `시정이 달라요. GFS ${w.visibilityKm!.toFixed(1)} km · UKMO ${ukmo.visibilityKm!.toFixed(1)} km`;
   else if (lowGap)
     conflict = `낮은 구름의 양이 달라요. GFS ${Math.round(w.low)}% · UKMO ${Math.round(ukmo.low)}%`;
   else if (Math.abs(w.mid - ukmo.mid) >= rules.upperGap)
     conflict = `중층 구름이 달라요. GFS ${Math.round(w.mid)}% · UKMO ${Math.round(ukmo.mid)}%`;
   else if (Math.abs(w.high - ukmo.high) >= rules.upperGap)
     conflict = `상층 구름이 달라요. GFS ${Math.round(w.high)}% · UKMO ${Math.round(ukmo.high)}%`;
+  else if (w.total != null && ukmo.total != null && Math.abs(w.total - ukmo.total) >= rules.upperGap)
+    conflict = `전운량이 달라요. GFS ${Math.round(w.total)}% · UKMO ${Math.round(ukmo.total)}%`;
   else if (Math.abs(gfs.rating - met.rating) >= rules.scoreGap)
     conflict = `촬영 조건 평가가 달라요. GFS ${gfs.rating}점 · UKMO ${met.rating}점`;
 
-  const reason = wet ? (w.rain >= ukmo.rain ? gfs : met)
-    : fog ? (w.visibilityKm! <= ukmo.visibilityKm! ? gfs : met)
-    : rating === gfs.rating ? gfs : met;
+  // 강수·저시정의 직접 근거를 우선하고 동점이면 모델 순서에 의존하지 않는다.
+  const reason = wet && w.rain !== ukmo.rain ? (w.rain > ukmo.rain ? gfs : met)
+    : fog && w.visibilityKm !== ukmo.visibilityKm ? (w.visibilityKm! < ukmo.visibilityKm! ? gfs : met)
+    : gfs.rating !== met.rating ? (rating === gfs.rating ? gfs : met)
+    : gfs.points !== met.points ? (gfs.points < met.points ? gfs : met)
+    : gfs.factor + gfs.note <= met.factor + met.note ? gfs : met;
   let { factor, note } = reason;
   if (conflict && !severe) {
     factor = `GFS ${gfs.rating}점 · UKMO ${met.rating}점`;
@@ -140,13 +175,9 @@ function compare({ m, w, ukmo, kma }: Slot, paired: boolean) {
 
 export function evaluateWindow(slots: Slot[], at: number, paired = false) {
   const rows = slots.map((slot) => compare(slot, paired));
-  const conflict = rows.find((s) => s.severe && s.conflict) ??
-    rows.filter((s) => s.conflict).sort((a, b) => Math.abs(a.m - at) - Math.abs(b.m - at))[0];
+  const conflict = rows.filter(s => s.conflict).sort((a, b) =>
+    Number(b.severe) - Number(a.severe) || Math.abs(a.m - at) - Math.abs(b.m - at))[0];
   const missingAir = slots.some((s) => s.w?.aod === null || s.ukmo?.aod === null);
-  // 창 안에 이견이 있거나 탁도 자료가 빠진 경우 최고 등급을 주지 않는다.
-  if (conflict || missingAir) {
-    for (const row of rows) row.rating = Math.min(row.rating, rules.singleCap);
-  }
   const missing = rows.find((s) => !s.rating);
   const median = rows.map((s) => s.rating).sort((a, b) => a - b)[Math.floor((rows.length - 1) / 2)];
   let first = 0, len = 0, count = 0;
@@ -164,6 +195,8 @@ export function evaluateWindow(slots: Slot[], at: number, paired = false) {
       Math.abs(a.m - at) - Math.abs(b.m - at))[0];
   return {
     ...representative,
+    // 구간 상한은 시각별 강약과 추천 구간을 보존한 뒤 표시 등급에만 적용한다.
+    rating: conflict || missingAir ? Math.min(representative.rating, rules.singleCap) : representative.rating,
     from: rows[first].m,
     to: rows[first + len - 1].m,
     missingAir,

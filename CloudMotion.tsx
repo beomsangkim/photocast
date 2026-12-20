@@ -24,36 +24,54 @@ type KimData = {
 };
 type Hours = Data[string][string] | undefined;
 
-function useKim<T>(query: string, permission: string) {
+const kimCache = new Map<string, { cycle: number; task: Promise<KimData | WindData> }>();
+
+async function requestKim(query: string, permission: string) {
+  const res = await fetch("/api/kim?" + query, { signal: AbortSignal.timeout(60000) });
+  if (res.status === 403) throw Error(`기상청 API허브의 ${permission} 활용신청을 확인하세요.`);
+  if (res.status === 503 || !res.headers.get("content-type")?.includes("application/json"))
+    throw Error("KIM 조회에는 기상청 인증키가 설정된 서버가 필요해요.");
+  if (!res.ok) throw Error("기상청 KIM 예보를 받지 못했어요.");
+  return res.json();
+}
+
+// 구름과 바람은 windHour 유무로 구분된다. 접었다가 다시 열 때 진행 중 요청도 공유한다.
+export function loadKim(query: string, permission: string, cycle: number) {
+  const saved = kimCache.get(query);
+  if (saved?.cycle === cycle) return saved.task;
+  const task = requestKim(query, permission);
+  kimCache.delete(query);
+  if (kimCache.size >= 64) kimCache.delete(kimCache.keys().next().value!);
+  kimCache.set(query, { cycle, task });
+  task.catch(() => {
+    if (kimCache.get(query)?.task === task) kimCache.delete(query);
+  });
+  return task;
+}
+
+function useKim<T extends KimData | WindData>(query: string, permission: string, cycle: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    const controller = new AbortController();
-    async function load() {
-      try {
-        const res = await fetch("/api/kim?" + query, {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
-        });
-        if (res.status === 403) throw Error(`기상청 API허브의 ${permission} 활용신청을 확인하세요.`);
-        if (res.status === 503 || !res.headers.get("content-type")?.includes("application/json"))
-          throw Error("KIM 조회에는 기상청 인증키가 설정된 서버가 필요해요.");
-        if (!res.ok) throw Error("기상청 KIM 예보를 받지 못했어요.");
-        const result: T = await res.json();
-        if (!controller.signal.aborted) setData(result);
-      } catch (e) {
-        if (!controller.signal.aborted)
-          setError(e instanceof Error && e.constructor === Error ? e.message : "KIM 연결을 확인할 수 없어요.");
-      }
-    }
-    load();
-    return () => controller.abort();
-  }, [query, retry, permission]);
-  return { data, error, reload: () => { setError(""); setRetry(n => n + 1); } };
+    let active = true;
+    loadKim(query, permission, cycle).then(result => {
+      if (active) setData(result as T);
+    }, e => {
+      if (active) setError(e instanceof Error && e.constructor === Error ? e.message : "KIM 연결을 확인할 수 없어요.");
+    });
+    return () => { active = false; };
+  }, [query, retry, permission, cycle]);
+  function reload() {
+    kimCache.delete(query);
+    setError("");
+    setRetry(n => n + 1);
+  }
+  return { data, error, reload };
 }
 
-function KimComparison({ query, hours, layer }: { query: string; hours: Hours; layer: number }) {
-  const { data, error, reload } = useKim<KimData>(query, "태양광 6번");
+function KimComparison({ query, cycle, hours, layer }: { query: string; cycle: number; hours: Hours; layer: number }) {
+  const { data, error, reload } = useKim<KimData>(query, "태양광 6번", cycle);
   if (error) return <p role="alert">{error} <button onClick={reload}>다시 조회</button></p>;
   if (!data) return <p role="status">기상청 KIM 구름 예보를 조회하고 있어요.</p>;
   const field = (["LCDC", "MCDC", "HCDC"] as const)[layer];
@@ -78,10 +96,10 @@ function KimComparison({ query, hours, layer }: { query: string; hours: Hours; l
   </div>;
 }
 
-function WindTable({ query, date, layer, gfs, ukmo }: {
-  query: string; date: string; layer: number; gfs: { samples: Sample[] }; ukmo: { samples: Sample[] };
+function WindTable({ query, cycle, date, layer, gfs, ukmo }: {
+  query: string; cycle: number; date: string; layer: number; gfs: { samples: Sample[] }; ukmo: { samples: Sample[] };
 }) {
-  const { data, error, reload } = useKim<WindData>(query, "수치예보모델 2.2.2");
+  const { data, error, reload } = useKim<WindData>(query, "수치예보모델 2.2.2", cycle);
   const start = Date.parse(date + "T00:00:00+09:00");
   const partial = data && (data.samples.length < 3 || data.samples.some(s => !s.flow[layer]));
   return <>
@@ -104,6 +122,7 @@ export function CloudMotion({ hours, at, name, place, date, now }: {
   place: Place; date: string; now: number;
   hours: Data[string][string] | undefined; at: number; name: string;
 }) {
+  const cycle = Math.floor(now / 21600000);
   const [open, setOpen] = useState(false);
   const query = new URLSearchParams({ date, period: at < 720 ? "am" : "pm",
     lat: String(place.lat), lon: String(place.lon) }).toString();
@@ -116,9 +135,9 @@ export function CloudMotion({ hours, at, name, place, date, now }: {
       {cloudLevels.map((item, i) => <button key={item.key} aria-pressed={layer === i}
         onClick={() => select(i)}>{item.name}</button>)}
     </div>
-    {open && <KimComparison key={query + "/" + Math.floor(now / 21600000)} query={query} hours={hours} layer={layer} />}
+    {open && <KimComparison key={query + "/" + cycle} cycle={cycle} query={query} hours={hours} layer={layer} />}
     <p aria-live="polite"><b>GFS·UKMO {level.name} 운량 · {summary}</b></p>
-    {open && <WindTable key={query + "/" + at + "/" + Math.floor(now / 21600000)}
+    {open && <WindTable key={query + "/" + at + "/" + cycle} cycle={cycle}
       query={query + "&windHour=" + Math.round(at / 60)} date={date} layer={layer}
       gfs={gfs} ukmo={ukmo} />}
     <p>{level.pressure} hPa 기압면의 바람으로 구름 이동 방향을 가늠해요.

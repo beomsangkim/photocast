@@ -13,12 +13,28 @@ export function issue(now, ultra) {
 
 const fields = new Set(["TMP", "T1H", "SKY", "PTY", "POP", "PCP", "RN1", "WSD", "REH"]);
 
-export async function getRun(hub, key, nx, ny, ultra, now) {
+export function getRun(hub, key, nx, ny, ultra, now) {
   const base = issue(now, ultra);
   const op = ultra ? "getUltraSrtFcst" : "getVilageFcst";
   const root = hub ? "https://apihub.kma.go.kr/api/typ02/openApi" : "https://apis.data.go.kr/1360000";
-  const id = [root, op, nx, ny, base, ultra ? Math.floor((now - 5 * minute) / (10 * minute)) : 0].join("/");
-  if (cache.has(id)) return cache.get(id);
+  const id = [root, op, nx, ny].join("/");
+  const bucket = ultra ? Math.floor((now - 5 * minute) / (10 * minute)) : 0;
+  const saved = cache.get(id);
+  if (saved?.base === base && saved.bucket === bucket) return saved.task;
+
+  const task = fetchRun(root, op, hub, key, nx, ny, base);
+  cache.delete(id);
+  if (cache.size >= 128) cache.delete(cache.keys().next().value);
+  cache.set(id, { base, bucket, task });
+  // 늦게 끝난 이전 요청이 새 발표분을 지우지 않도록 한다.
+  const discard = () => {
+    if (cache.get(id)?.task === task) cache.delete(id);
+  };
+  task.then(run => { if (!run.hours) discard(); }, discard);
+  return task;
+}
+
+async function fetchRun(root, op, hub, key, nx, ny, base) {
   const query = new URLSearchParams({
     [hub ? "authKey" : "serviceKey"]: key, nx, ny, base_date: base.slice(0, 8), base_time: base.slice(8),
     dataType: "JSON", pageNo: "1", numOfRows: "2000",
@@ -43,10 +59,7 @@ export async function getRun(hub, key, nx, ny, ultra, now) {
     (hours[time] ??= {})[category] = value;
   }
   if (!Object.keys(hours).length) throw Error();
-  const run = { base, hours };
-  if (cache.size >= 128) cache.delete(cache.keys().next().value);
-  cache.set(id, run);
-  return run;
+  return { base, hours };
 }
 
 export default async function handler(req, res) {
@@ -65,8 +78,9 @@ export default async function handler(req, res) {
   if (!Number.isInteger(nx) || nx < 1 || nx > 149 ||
       !Number.isInteger(ny) || ny < 1 || ny > 253) return send(400, {});
   const now = Date.now();
+  const flags = params.get("shortOnly") === "1" ? [false] : [false, true];
   const [a, b] = await Promise.all(
-    [false, true].map(flag => getRun(!!hubKey, key, nx, ny, flag, now).catch(() => null)),
+    flags.map(flag => getRun(!!hubKey, key, nx, ny, flag, now).catch(() => null)),
   );
   const short = a?.hours ? a : null;
   const ultra = b?.hours ? b : null;

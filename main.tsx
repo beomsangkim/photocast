@@ -1,6 +1,6 @@
 import { CloudMotion } from "./CloudMotion";
 import { SunClouds } from "./SunClouds";
-import { cloudScene } from "./rating";
+import { cloudScene, distantView, skyClarity } from "./rating";
 import { spots, types } from "./Scenes";
 import { Preview } from "./Landscape";
 import { useState, useEffect, useMemo, useRef } from "react";
@@ -34,6 +34,7 @@ import {
   kst,
   clock,
   plan,
+  sky,
   dir,
   weather,
   type Place,
@@ -54,12 +55,40 @@ const titles = [
   "찍기 좋아요",
   "찍기 아주 좋아요",
 ];
-function CloudScene({ weather, note }: { weather: Parameters<typeof cloudScene>[0]; note: string }) {
-  const { min, max, note: scene } = cloudScene(weather);
-  const range = Math.floor(min) === Math.ceil(max) ? Math.floor(min) : Math.floor(min) + "–" + Math.ceil(max);
+function viewText(km: number | null) {
+  const view = distantView(km);
+  return view ? `원경 ${view.clarity} · 시정 ${measure(km, " km")}` : "원경 판단 보류 · 시정 자료 없음";
+}
+
+function AirClarity({ aod, daylight }: { aod: number | null; daylight: boolean }) {
+  const sky = skyClarity(aod);
+  if (!sky || aod === null) return <p>하늘 탁도 판단 보류 · AOD 자료 없음</p>;
   return <>
-    <p>낮은 구름과 겹치지 않는 중·상층 구름 {range}% · {scene}</p>
-    {note !== scene && <p>{note}</p>}
+    <p><b>하늘 탁도 {sky.haze}</b> · AOD {aod.toFixed(2)}</p>
+    {daylight && sky.loss > 0 && <p>구름 사이로 드러난 하늘도 해 쪽은 희게 보일 수 있어요.</p>}
+    <small>에어로졸만 고려한 수직 투과율 약 {Math.round(sky.transmission * 100)}% (550 nm).
+      해 방향의 실제 투과율이나 하늘이 희게 보일 확률과는 달라요.</small>
+  </>;
+}
+
+function coverRange(min: number, max: number) {
+  if (min !== max) return Math.floor(min) + "–" + Math.ceil(max) + "%";
+  if (min > 0 && min < 1) return "1% 미만";
+  if (min > 99 && min < 100) return "99% 초과";
+  return Math.round(min) + "%";
+}
+
+function CloudScene({ weather, note }: { weather: Parameters<typeof cloudScene>[0]; note?: string }) {
+  const { min, max, gapMin, gapMax, consistent, note: scene } = cloudScene(weather);
+  // 전운량과 빈 하늘을 각각 반올림하면 27.5% + 72.5%가 101%로 보인다.
+  const total = weather.total;
+  const gap = total == null ? null : total >= 1 && total <= 99 ? 100 - Math.round(total) : 100 - total;
+  return <>
+    <p>{total == null || gap == null ? "전운량 자료 없음" :
+      <>전운량 {coverRange(total, total)} · 빈 하늘 {coverRange(gap, gap)}</>}</p>
+    {!consistent && <p>층별 운량으로 추정한 빈 하늘 {coverRange(gapMin, gapMax)}</p>}
+    <p>낮은 구름과 겹치지 않는 중·상층 구름 {coverRange(min, max)} · {scene}</p>
+    {note && note !== scene && <p>{note}</p>}
   </>;
 }
 
@@ -164,11 +193,12 @@ function App() {
   const stamp = result.stamps[place.name];
   const active = date >= today && date <= kst(now + 172800000);
   const domesticEnabled = active && !sample && location.protocol !== "file:";
-  const states = useDomestic(places, now, kmaRefresh, domesticEnabled);
+  const states = useDomestic(places, date, now, kmaRefresh, domesticEnabled);
   const local = states[grid(place.lat, place.lon)];
+  const skies = useMemo(() => places.map(p => sky(p, date)), [places, date]);
   const plans = useMemo(
     () =>
-      places.map((p) =>
+      places.map((p, i) =>
         plan(
           p,
           date,
@@ -176,21 +206,29 @@ function App() {
           !active ? {} : sample ? null : result.data,
           now,
           domesticEnabled ? states[grid(p.lat, p.lon)]?.runs : undefined,
+          skies[i],
         ),
       ),
-    [date, places, sunset, result, sample, active, now, states, domesticEnabled],
+    [date, places, skies, sunset, result, sample, active, now, states, domesticEnabled],
   );
   const { at, astro, kma, rating, note, factor, m, models, agreement, disagreement, from, to, past, missingAir } =
     plans.find((x) => x.p === place)!;
-  const time = manual ?? at + (sunset ? -32 : 32),
-    sun = astro.pos(time, Body.Sun),
-    moon = astro.pos(time, Body.Moon),
-    phase = astro.phase(time);
+  const time = manual ?? at + (sunset ? -32 : 32);
+  const { sun, moon, phase } = useMemo(() => ({
+    sun: astro.pos(time, Body.Sun),
+    moon: astro.pos(time, Body.Moon),
+    phase: astro.phase(time),
+  }), [astro, time]);
   const gfs = active
     ? weather(place, date, time, sample ? null : result.data)
     : undefined;
   const current = gfs ?? (active && !sample
     ? weather(place, date, time, result.data, "ukmo") : undefined);
+  // 해가 떠 있는 쪽의 정시 예보만 비교한다.
+  const lightHour = sunset ? Math.floor(at / 60) : Math.ceil(at / 60);
+  const light = result.data[place.name]?.[date]?.[lightHour];
+  const eventDaylight = m >= astro.rise && m <= astro.set;
+  const air = models.find(model => model.weather?.aod != null)?.weather?.aod ?? null;
   const name = sunset ? "일몰" : "일출";
   function jump(v: number | null, m = false) {
     move(v);
@@ -339,7 +377,9 @@ function App() {
               place={place}
               w={current}
               astro={astro}
-              time={time}
+              sun={sun}
+              moon={moon}
+              phase={phase}
               lunar={lunar}
             />
             <div className="report">
@@ -458,21 +498,28 @@ function App() {
               ? `기상청 ${kma.label} · ${kma.text} · ${kma.base.slice(4,6)}/${kma.base.slice(6,8)} ${kma.base.slice(8,10)}:${kma.base.slice(10)} 발표${local?.stale ? " (갱신 실패, 이전 자료)" : ""}`
               : domesticEnabled && !local ? "기상청 강수 조회 중" : "이 시각 기상청 강수 자료 없음 · GFS와 UKMO로 평가"}</p>}
             {disagreement && <p><b>{clock(disagreement.m)} · {disagreement.conflict}</b></p>}
+            <AirClarity aod={air} daylight={eventDaylight} />
             {models.map(({ name, weather: w, rating: n, note }) => (
               <div className="model" key={name}>
                 <b>{sample ? "예시" : name} · {clock(m)} · {n ? n + "점" : "평가 보류"}</b>
                 {w ? (
                   <>
                     <p>구름(낮음·중간·높음) {Math.round(w.low)}% · {Math.round(w.mid)}% · {Math.round(w.high)}%</p>
-                    <p>강수 {w.rain.toFixed(1)} mm · 시정 {measure(w.visibilityKm, " km")} · 탁도 {w.aod?.toFixed(2) ?? "자료 없음"}</p>
-                    {n > 0 ? <CloudScene weather={w} note={note} /> : <p>{note}</p>}
+                    <p>강수 {w.rain.toFixed(1)} mm · {viewText(w.visibilityKm)}</p>
+                    <CloudScene weather={w} note={note} />
                   </>
                 ) : <p>이 시각의 자료가 없어요.</p>}
               </div>
             ))}
-            <p>구름 면적은 층이 겹치는 정도에 따른 추정 범위예요. 해 쪽의 틈이나 발색 확률은 알 수 없어요.
-              현재 별점은 시험 기준이에요. 낮은 구름이 덮지 않은 비율을 1~5점으로 환산하고, 세 층의 합이 100% 이상이면
-              하늘에 틈이 있는지 불확실해 최대 4점으로 표시해요.</p>
+            {!sample && <div className="model">
+              <b>{clock(lightHour * 60)} 정시 직달일사량 예보</b>
+              <p>GFS {measure(light?.gfs?.dni ?? null, " W/m²")} · UKMO {measure(light?.ukmo?.dni ?? null, " W/m²")}</p>
+              <small>햇빛에 수직인 면에 직접 닿는 빛이에요. 해가 낮아도 약해져요.
+                구름 광학두께는 제공되지 않아 발색이나 별점 판단에는 쓰지 않아요.</small>
+            </div>}
+            <p>전운량이 없거나 층별 운량과 맞지 않으면 층별 범위도 표시해요.
+              낮은 구름이 덮지 않은 비율을 1~5점으로 환산해요. 빈 하늘을 확인하기 어렵거나 전운량이 100%면 최대 4점이에요.
+              하늘 전체의 비율로 해 쪽의 틈이나 발색 확률은 알 수 없어요. 별점은 시험 기준이에요.</p>
             {!sample && (
               <p>시각마다 GFS와 UKMO의 점수를 50%씩 반영한 뒤 반올림해요.
                 기상청은 초단기 강수를 우선하고, 없으면 단기를 써요. 강수 예보가 있으면 최대 4점,
@@ -483,7 +530,7 @@ function App() {
             )}
             <p>
               {name} 전후 30분을 10분 간격으로 살펴보고 가운데 등급을 표시해요.
-              진행 중이면 남은 시간만 보고, 그 등급 이상이 가장 오래 이어지는 구간을 보여드려요.
+              진행 중이면 남은 시간만 보고, 구간 상한을 적용하기 전 중앙 등급 이상이 가장 오래 이어지는 구간을 보여드려요.
             </p>
             <p>시정과 대기 탁도는 더 불리한 쪽만 반영해요.</p>
             {missingAir && <p>탁도가 없는 시각은 가능한 점수 중 낮은 쪽을 사용했어요.</p>}
@@ -574,9 +621,10 @@ function App() {
                 <details>
                   <summary>{sample ? "구름 더 보기" : "시정·대기질·이슬점과 구름 더 보기"}</summary>
                   <p>중간 높이 구름 {Math.round(current.mid)}% · 높은 구름 {Math.round(current.high)}%</p>
+                  <CloudScene weather={current} />
                   {!sample && (
                     <>
-                      <p>멀리 보이는 거리(시정) {measure(current.visibilityKm, " km")}</p>
+                      <p>{viewText(current.visibilityKm)}</p>
                       <p>기온 {measure(current.temperature, "°C")} · 이슬점 {measure(current.dewPoint, "°C")}</p>
                       {current.temperature !== null && current.dewPoint !== null && (
                         <p>
@@ -584,14 +632,7 @@ function App() {
                           차이가 작을수록 렌즈에 이슬이 맺히기 쉬워요.
                         </p>
                       )}
-                      {current.aod === null ? (
-                        <p>대기질 자료가 없어 공기의 맑기를 판단하기 어려워요.</p>
-                      ) : (
-                        <p>
-                          대기 탁도(AOD) {current.aod.toFixed(2)} · 공기 중 입자가 빛을 가리는 정도예요.
-                          값이 클수록 빛을 더 많이 가려요. 넓은 지역의 추정치예요.
-                        </p>
-                      )}
+                      <AirClarity aod={current.aod} daylight={sun.alt >= 0} />
                       <small>대기질 출처 · <a href="https://open-meteo.com/en/docs/air-quality-api">CAMS Global / Open-Meteo</a></small>
                     </>
                   )}

@@ -38,7 +38,7 @@ export function SunClouds({ place, date, at: event, astro, name, data, now }: {
   const [offset, setOffset] = useState(0);
   const [target, setTarget] = useState(5);
   const at = event + offset;
-  const { alt, az } = astro.pos(at, Body.Sun, false);
+  const { alt, az } = useMemo(() => astro.pos(at, Body.Sun, false), [astro, at]);
   const ray = solarRay(alt, target);
   const blocked = target < ray.minKm;
   const id = [place.lat, place.lon, date, at, az].join("/");
@@ -66,7 +66,7 @@ export function SunClouds({ place, date, at: event, astro, name, data, now }: {
       .then(rows => {
         if (controller.signal.aborted) return;
         const result = { rows, stamp: Date.now() };
-        if (cache.size >= 64) cache.clear();
+        if (!cache.has(id) && cache.size >= 64) cache.delete(cache.keys().next().value!);
         cache.set(id, result);
         setResult({ id, entry: result });
       })

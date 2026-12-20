@@ -85,6 +85,8 @@ export function airFlow(from: number | null, speed: number | null) {
 export type Weather = {
   // 정시 예보에만 보존한다. 각도를 선형 보간하면 북쪽 경계에서 방향이 뒤집힌다.
   flow?: ReturnType<typeof airFlow>[];
+  dni?: number | null; // 정시 순간 직달일사량(W/m²). 일출·일몰을 가로질러 보간하지 않는다.
+  total?: number | null;
   low: number;
   mid: number;
   high: number;
@@ -137,7 +139,7 @@ export async function load(places: Place[], signal: AbortSignal) {
   query.set("wind_speed_unit", "ms");
   const winds = cloudLevels.flatMap(({ pressure }) =>
     [`wind_direction_${pressure}hPa`, `wind_speed_${pressure}hPa`]);
-  query.set("hourly", [...keys, "visibility", "temperature_2m", "dew_point_2m", ...winds].join(","));
+  query.set("hourly", [...keys, "cloud_cover", "direct_normal_irradiance_instant", "visibility", "temperature_2m", "dew_point_2m", ...winds].join(","));
   const [raw, air] = await Promise.all([
     request("https://api.open-meteo.com/v1/forecast?" + query, signal),
     request(
@@ -168,10 +170,14 @@ export async function load(places: Place[], signal: AbortSignal) {
         if (!required.every((n): n is number => Number.isFinite(n))) continue;
         const [low, mid, high, rain, wind] = required;
         if ([low, mid, high].some(n => n < 0 || n > 100) || rain < 0 || wind < 0) continue;
+        const total = read("cloud_cover", "%");
+        const dni = read("direct_normal_irradiance_instant", "W/m²");
         const meters = read("visibility", "m");
         const pair = ((days[date] ??= [])[hour] ??= {});
         pair[model] = {
           low, mid, high, rain, wind,
+          total: total !== null && total >= 0 && total <= 100 ? total : null,
+          dni: dni !== null && dni >= 0 ? dni : null,
           flow: cloudLevels.map(({ pressure }) => airFlow(
             read(`wind_direction_${pressure}hPa`, "°"), read(`wind_speed_${pressure}hPa`, "m/s"),
           )),
@@ -206,6 +212,7 @@ export function weather(
     const optional = (x: number | null, y: number | null) =>
       x === null || y === null ? null : mix(x, y);
     return {
+      total: optional(a.total ?? null, b.total ?? null),
       low: mix(a.low, b.low),
       mid: mix(a.mid, b.mid),
       high: mix(a.high, b.high),
@@ -238,9 +245,9 @@ export function plan(
   data: Data | null,
   now: number,
   runs?: Runs,
+  astro = sky(p, date),
 ) {
-  const astro = sky(p, date),
-    at = sunset ? astro.set : astro.rise;
+  const at = sunset ? astro.set : astro.rise;
   const slots = Array.from({ length: 7 }, (_, i) => at - 30 + i * 10).map(
     (m) => ({
       m, w: weather(p, date, m, data),
@@ -296,18 +303,23 @@ export async function loadSunPath(p: Place, date: string, at: number, az: number
   });
   const raw = await request("https://api.open-meteo.com/v1/forecast?" + query, signal);
   const time = (hour: number) => new Date(day + hour * 3600000).toISOString().slice(0, 16);
+  const byLocation = new Map(raw.map(row => [row.location_id ?? 0, row]));
+  const h = Math.floor(at / 60);
+  const start = time(h), end = time(h + 1);
   const rows = path.map((point, i) => {
-    const row = raw.find(r => (r.location_id ?? 0) === i);
+    const row = byLocation.get(i);
+    const indices = new Map(row?.hourly?.time?.map((t, j) => [t, j]));
+    const first = indices.get(start), next = indices.get(end);
     const read = (model: Model, layer: string) => {
-      if (!row?.hourly?.time || !row.hourly_units) return null;
-      const sample = (hour: number) => {
-        const j = row.hourly.time.indexOf(time(hour));
+      if (!row?.hourly_units) return null;
+      const sample = (j: number | undefined) => {
+        if (j === undefined) return null;
         const n = value(row, `cloud_cover_${layer}_${models[model]}`, "%", j);
         return n !== null && n >= 0 && n <= 100 ? n : null;
       };
-      const h = Math.floor(at / 60), a = sample(h);
+      const a = sample(first);
       if (a === null || at % 60 === 0) return a;
-      const b = sample(h + 1);
+      const b = sample(next);
       return b === null ? null : a + (b - a) * (at % 60) / 60;
     };
     const layers = (model: Model) => ["low", "mid", "high"].map(layer => read(model, layer));

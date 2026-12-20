@@ -37,6 +37,7 @@ async function collect(end, key) {
     const q = new URLSearchParams({ latitude:lat, longitude:lon, models:models.join(","), timezone:"Asia/Seoul",
       start_date:date(0), end_date:end, hourly:"cloud_cover_previous_day1" });
     const { hourly, hourly_units } = JSON.parse(await read("https://previous-runs-api.open-meteo.com/v1/forecast?" + q));
+    const indices = new Map(hourly.time.map((time, i) => [time, i]));
     const keys = models.map(m => "cloud_cover_previous_day1_" + m);
     if (!keys.every(k => hourly_units[k] === "%")) throw Error("전운량 단위 오류");
     for (let i = 1; i < 14; i += 2) {
@@ -47,7 +48,9 @@ async function collect(end, key) {
         for (const hour of ["03","09","15","21"]) {
           const stamp = date(d) + "T" + hour + ":00";
           const cloud = obs.get(stamp)?.cloud;
-          const pair = keys.map(k => hourly[k][hourly.time.indexOf(stamp)]);
+          const index = indices.get(stamp);
+          if (index === undefined) continue;
+          const pair = keys.map(k => hourly[k][index]);
           if (cloud == null || !pair.every(n => Number.isFinite(n) && n >= 0 && n <= 100)) continue;
           rows.push({name, lat, lon, stamp, observed:cloud * 10, pair, train:d < 10});
         }

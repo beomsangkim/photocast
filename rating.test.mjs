@@ -4,8 +4,8 @@ import { createServer } from "vite";
 
 const vite = await createServer({ cacheDir: "node_modules/.vite-rating-test", server: { middlewareMode: true, hmr: false } });
 after(() => vite.close());
-const { assess, evaluateWindow, cloudScene } = await vite.ssrLoadModule("/rating.ts");
-const { defaults, plan, sky, weather, airFlow, cloudTrend, glowCover, glowWindow, sunPath, solarRay, loadSunPath } = await vite.ssrLoadModule("/forecast.ts");
+const { assess, evaluateWindow, cloudScene, skyClarity, distantView } = await vite.ssrLoadModule("/rating.ts");
+const { defaults, load, plan, sky, weather, airFlow, cloudTrend, glowCover, glowWindow, sunPath, solarRay, loadSunPath } = await vite.ssrLoadModule("/forecast.ts");
 
 const clear = { low: 0, mid: 0, high: 0, rain: 0, wind: 2, visibilityKm: 30, aod: 0.1 };
 const score = (values) => assess({ ...clear, ...values }).rating;
@@ -310,4 +310,187 @@ test("촬영지별 계획에서 초단기 강수를 단기보다 우선한다", 
   const result = plan(place,date,true,data,now,{short,ultra:run({RN1:"1.0"})});
   assert.equal(result.rating,2);
   assert.match(result.factor,/초단기/);
+});
+
+test("구간 4점 상한이 원래 5점인 연속 구간과 대표 시각을 바꾸지 않는다", () => {
+  for (const first of [{ rain: 0.1 }, { aod: null }]) {
+    const slots = [0, 10, 20, 30, 40, 50, 60].map(m => {
+      const w = m >= 50 ? { ...clear, low: 50 } : clear;
+      return { m, w, ukmo: m === 0 ? { ...clear, ...first } : w };
+    });
+    const r = evaluateWindow(slots, 0, true);
+    assert.deepEqual([r.rating, r.from, r.to, r.m], [4, 10, 40, 10]);
+    assert.deepEqual(r.models.map(model => model.rating), [5, 5]);
+  }
+});
+
+test("운량 합계와 미량 강수 경계에서 모델 상한은 평균 전 점수를 깎지 않는다", () => {
+  const other = { ...clear, low: 62.5 };
+  for (const values of [{ high: 99 }, { high: 100 }, { rain: 0.01 }]) {
+    const r = dual({ ...clear, ...values }, other);
+    assert.equal(r.rating, 4);
+    assert.equal(r.models[0].points, values.rain ? 4.98 : 5);
+    assert.equal(r.models[0].rating, values.high === 99 ? 5 : 4);
+  }
+  const severe = assess({ ...clear, rain: 1 }, true);
+  assert.deepEqual([severe.points, severe.rating], [3, 2]);
+});
+
+test("기상청과 두 모델이 모두 강수를 예보해도 1mm 경계가 다르면 양방향으로 알린다", () => {
+  for (const [rain, lower] of [[1, 0], [0.4, 1]]) {
+    const w = { ...clear, rain };
+    const kma = { label: "초단기", text: lower ? "1mm" : "1mm 미만", wet: true, lower };
+    const r = evaluateWindow([{ m: 10, w, ukmo: w, kma }], 10, true);
+    assert.equal(r.agreement, "예보 엇갈림");
+    assert.match(r.disagreement.conflict, /기상청 초단기/);
+    assert.equal(r.rating, 2);
+  }
+});
+
+test("강수·시정 이견에는 단위와 소수점 한 자리만 표시한다", () => {
+  assert.match(dual(clear, { ...clear, rain: 0.357 }).conflict, /0\.0 mm · UKMO 0\.4 mm/);
+  assert.match(dual(clear, { ...clear, visibilityKm: 3.456 }).conflict, /30\.0 km · UKMO 3\.5 km/);
+});
+
+test("동점 근거는 모델 순서와 무관하게 원점수가 낮은 쪽을 따른다", () => {
+  const worse = { ...clear, low: 12 };
+  for (const r of [dual(clear,worse), dual(worse,clear)]) assert.equal(r.factor, "낮은 구름 12%");
+});
+
+test("심각한 이견 중 사건 시각에 가장 가까운 것을 표시한다", () => {
+  const slots = [1.2, 0.1, 1.5].map((rain,i) => ({m:i*10, w:clear, ukmo:{...clear,rain}}));
+  assert.equal(evaluateWindow(slots, 14, true).disagreement.m, 20);
+});
+
+test("계획은 주입한 천문 정보를 시간·촬영 목적 변경에도 재사용한다", () => {
+  const astro = sky(place, date);
+  for (const sunset of [true, false]) {
+    const r = plan(place, date, sunset, data, astro.start + 60000, undefined, astro);
+    assert.equal(r.astro, astro);
+    assert.equal(r.at, sunset ? astro.set : astro.rise);
+  }
+});
+
+test("기상청 격자별 갱신은 같은 버킷을 공유하고 6시간 밖에서는 단기만 조회한다", async t => {
+  const { createGridLoader, domesticSchedule } = await vite.ssrLoadModule("/DomesticForecast.tsx");
+  const load = createGridLoader();
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(url);
+    return Response.json({short:{}, ultra:url.includes("shortOnly") ? null : {}});
+  });
+  const next = "2026-12-21";
+  const at = (d, time, refresh = 0) => domesticSchedule(d, Date.parse(date+"T"+time+"+09:00"), refresh);
+  const a = "nx=60&ny=127", b = "nx=61&ny=127";
+  const far = at(next,"17:04");
+  assert.equal(far.ultra, null);
+  assert.notEqual(at(next,"18:00").ultra, null);
+  await Promise.all([load(a,far), load(a,far)]);
+  await Promise.all([load(a,at(next,"17:05")), load(b,far)]);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(url => url.includes("shortOnly=1")));
+  await load(a,at(date,"17:05"));
+  await load(a,at(next,"17:05"));
+  assert.equal(calls.length, 3);
+  await load(a,at(date,"17:15"));
+  await load(a,at(date,"17:15",1));
+  assert.equal(calls.length, 5);
+});
+
+test("KIM은 같은 발표 주기의 재개와 동시 요청을 공유하며 실패 후 다시 조회한다", async t => {
+  const { loadKim } = await vite.ssrLoadModule("/CloudMotion.tsx");
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return calls === 1 ? new Response(null,{status:403}) : Response.json({issue:calls,samples:[]});
+  });
+  const load = (cycle, query="cloud") => loadKim(query, "test", cycle);
+  await assert.rejects(load(1), /활용신청/);
+  const [a,b] = await Promise.all([load(1),load(1)]);
+  assert.equal(a,b);
+  await load(1,"wind");
+  assert.equal(await load(1), a);
+  assert.notEqual(await load(2), a);
+  assert.equal(calls, 4);
+});
+
+test("연직 에어로졸 투과율과 수평 시정은 독립적으로 표시한다", () => {
+  assert.equal(skyClarity(0).transmission, 1);
+  assert.ok(Math.abs(skyClarity(Math.log(2)).transmission - 0.5) < 1e-12);
+  assert.equal(skyClarity(0.15).haze, "낮음");
+  assert.equal(skyClarity(0.4).haze, "중간");
+  assert.equal(skyClarity(0.65).haze, "높음");
+  assert.equal(distantView(20).clarity, "양호");
+  assert.equal(distantView(10).clarity, "제한적");
+  assert.equal(distantView(2).clarity, "매우 제한적");
+  assert.equal(distantView(0).loss, 3);
+});
+
+test("탁도와 시정 결측은 맑음으로 표시하지 않고 기존 감점과 보류를 유지한다", () => {
+  for (const value of [null, -1, NaN, Infinity]) {
+    assert.equal(skyClarity(value), null);
+    assert.equal(distantView(value), null);
+    assert.equal(assess({ ...clear, aod: value }, true).rating, 4);
+    assert.equal(assess({ ...clear, visibilityKm: value }, true).rating, 0);
+  }
+  assert.equal(assess({ ...clear, aod: 0.4 }, true).points, 4.5);
+  assert.equal(assess({ ...clear, aod: 0.65, visibilityKm: 14 }, true).points, 4);
+});
+
+test("층별 합이 100%여도 전운량으로 빈 하늘이 확인되면 5점이 가능하다", () => {
+  const w = { ...clear, mid: 50, high: 50, total: 65 };
+  const s = cloudScene(w);
+  assert.deepEqual([s.min, s.max, s.gapMin, s.gapMax], [65, 65, 35, 35]);
+  assert.equal(dual(w, w).rating, 5);
+  const overcast = { ...w, total: 100 };
+  assert.equal(dual(overcast, overcast).rating, 4);
+  assert.equal(assess(overcast, true).points, assess(w, true).points);
+  assert.equal(cloudScene({ ...w, low: 20 }).min, 45);
+  assert.match(dual({ ...w, total: 50 }, overcast).disagreement.conflict, /전운량/);
+});
+
+test("전운량 결측·층별 모순은 겹침을 단정하지 않고 층별 범위를 유지한다", () => {
+  for (const total of [undefined, null, 0, 39, 101, NaN]) {
+    const s = cloudScene({ low: 10, mid: 40, high: 60, total });
+    assert.equal(s.consistent, false);
+    assert.deepEqual([s.min, s.max, s.gapMin, s.gapMax, s.open], [50, 90, 0, 40, false]);
+  }
+  const w = { ...clear, high: 80, total: 100 };
+  assert.equal(dual(w, w).rating, 4);
+  assert.equal(cloudScene({ ...clear, total: 0 }).gapMin, 100);
+});
+
+test("전운량만 보간하고 직달일사량의 정시 값과 실제 0을 보존한다", async t => {
+  const hourly = { time: [0,1,2,3].map(h => date + "T0" + h + ":00") };
+  const hourly_units = {};
+  for (const [field, unit, values] of [
+    ["cloud_cover", "%", [0, 80, null, 101]],
+    ["direct_normal_irradiance_instant", "W/m²", [0, 91.3, null, -1]],
+    ["cloud_cover_low", "%"], ["cloud_cover_mid", "%"], ["cloud_cover_high", "%"],
+    ["wind_speed_10m", "m/s"], ["precipitation", "mm"],
+  ]) {
+    const key = field + "_gfs_global";
+    hourly_units[key] = unit;
+    hourly[key] = values ?? [0,0,0,0];
+  }
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.includes("air-quality")) return Response.json([]);
+    assert.match(url, /direct_normal_irradiance_instant/);
+    return Response.json({ hourly, hourly_units });
+  });
+  const read = () => load([place], new AbortController().signal);
+  const data = await read();
+  const at = m => weather(place, date, m, data);
+  assert.equal(at(0).dni, 0);
+  assert.equal(at(30).total, 40);
+  assert.equal(at(30).dni, undefined);
+  assert.equal(at(60).dni, 91.3);
+  assert.equal(at(90).total, null);
+  assert.equal(at(180).total, null);
+  assert.equal(at(180).dni, null);
+  hourly_units.cloud_cover_gfs_global = "mm";
+  hourly_units.direct_normal_irradiance_instant_gfs_global = "Wh/m²";
+  const w = weather(place, date, 60, await read());
+  assert.equal(w.total, null);
+  assert.equal(w.dni, null);
 });

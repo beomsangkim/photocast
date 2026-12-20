@@ -2,7 +2,7 @@ import { kst, load, type Data, type Place } from "./forecast";
 
 export const hour = 3_600_000;
 // 정리한 예보의 제공처, 모델, 변수, 기간 또는 형식이 바뀌면 버전을 올린다.
-const storageKey = "photocast:open-meteo:gfs+ukmo+cams:4d:v3";
+const storageKey = "photocast:open-meteo:gfs+ukmo+cams:4d:v4";
 type Entry = { stamp: number; days: Data[string] };
 const key = (p: Place) => [p.lat, p.lon].join(",");
 const cache = new Map<string, Entry>();
@@ -12,7 +12,7 @@ function valid(entry: Entry) {
     !!entry.days?.[kst()] && Object.values(entry.days).every((rows) =>
       Array.isArray(rows) && rows.every((pair) => pair === null || Object.values(pair).every((w) =>
         w && [w.low, w.mid, w.high, w.wind, w.rain].every(Number.isFinite) &&
-        [w.visibilityKm, w.temperature, w.dewPoint, w.aod].every(
+        [w.total, w.dni, w.visibilityKm, w.temperature, w.dewPoint, w.aod].every(
           (n) => n === null || Number.isFinite(n),
         )
       )),
