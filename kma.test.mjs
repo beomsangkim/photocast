@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import handler, { issue } from "./api/kma.js";
-import { domestic, grid } from "./kma.ts";
+import { domestic, grid, precipitation } from "./kma.ts";
 
 test("서울과 제주 5km 격자", () => {
   assert.equal(grid(37.5665, 126.978), "nx=60&ny=127");
@@ -97,4 +97,26 @@ test("API허브는 별도 키와 전용 경로만 사용하고 공공데이터�
   await handler({ method: "GET", url: "/api/kma?nx=60&ny=127" }, res);
   assert.deepEqual(calls.sort(), ["getUltraSrtFcst", "getVilageFcst"]);
   assert.deepEqual(res.body.codes, { short: "401", ultra: "401" });
+});
+
+test("강수 구간 하한과 강수 형태를 쓰고 강수확률은 강수량으로 해석하지 않는다", () => {
+  const run = row => ({base:"202612201400",hours:{202612201800:row}});
+  const read = (row, short = null) => precipitation({ ultra:run(row), short }, "2026-12-20", 17*60+1);
+  assert.equal(read({RN1:"1mm 미만"}).lower, 0);
+  assert.equal(read({RN1:"1mm 미만"}).wet, true);
+  assert.equal(read({RN1:"30.0~50.0mm"}).lower, 30);
+  assert.equal(read({RN1:"50mm 이상"}).lower, 50);
+  assert.equal(read({PTY:"3"}).text, "눈");
+  assert.equal(read({POP:"90"}), undefined);
+  assert.equal(read({RN1:"-999"}), undefined);
+  assert.equal(read({RN1:"강수없음"},run({PCP:"5"})).wet, false);
+  assert.equal(read({T1H:"3"},run({PCP:"5"})).label, "단기");
+});
+
+test("기상청 강수 판정은 정시 직후부터 다음 누적 시간을 쓴다", () => {
+  const runs = {ultra:null,short:{base:"202612312000",hours:{
+    202612312300:{PCP:"강수없음"},202701010000:{PCP:"1mm"},
+  }}};
+  assert.equal(precipitation(runs,"2026-12-31",1380).wet,false);
+  assert.equal(precipitation(runs,"2026-12-31",1381).lower,1);
 });

@@ -1,3 +1,4 @@
+import { precipitation, type Runs } from "./kma";
 import { evaluateWindow } from "./rating";
 import { spots } from "./Scenes";
 import {
@@ -29,7 +30,7 @@ export function sky(p: Place, date: string) {
       ? null
       : Math.min(1439, Math.round((t - start) / 60000));
   }
-  function pos(min: number, body: Body) {
+  function pos(min: number, body: Body, refract = true) {
     const t = new Date(start + min * 60000),
       eq = Equator(body, t, obs, true, true);
     const { altitude: alt, azimuth: az } = Horizon(
@@ -37,7 +38,7 @@ export function sky(p: Place, date: string) {
       obs,
       eq.ra,
       eq.dec,
-      "normal",
+      refract ? "normal" : undefined,
     );
     return { alt, az };
   }
@@ -68,7 +69,22 @@ export function sky(p: Place, date: string) {
     moonset: event(Body.Moon, -1),
   };
 }
+export const cloudLevels = [
+  { key: "low", name: "하층", pressure: 850 },
+  { key: "mid", name: "중층", pressure: 500 },
+  { key: "high", name: "상층", pressure: 300 },
+] as const;
+
+export function airFlow(from: number | null, speed: number | null) {
+  if (speed === null || !Number.isFinite(speed) || speed < 0) return null;
+  if (speed === 0) return { speed, toward: null };
+  if (from === null || !Number.isFinite(from) || from < 0 || from > 360) return null;
+  return { speed, toward: (from + 180) % 360 };
+}
+
 export type Weather = {
+  // 정시 예보에만 보존한다. 각도를 선형 보간하면 북쪽 경계에서 방향이 뒤집힌다.
+  flow?: ReturnType<typeof airFlow>[];
   low: number;
   mid: number;
   high: number;
@@ -119,7 +135,9 @@ export async function load(places: Place[], signal: AbortSignal) {
   airQuery.set("hourly", "aerosol_optical_depth");
   query.set("models", Object.values(models).join(","));
   query.set("wind_speed_unit", "ms");
-  query.set("hourly", [...keys, "visibility", "temperature_2m", "dew_point_2m"].join(","));
+  const winds = cloudLevels.flatMap(({ pressure }) =>
+    [`wind_direction_${pressure}hPa`, `wind_speed_${pressure}hPa`]);
+  query.set("hourly", [...keys, "visibility", "temperature_2m", "dew_point_2m", ...winds].join(","));
   const [raw, air] = await Promise.all([
     request("https://api.open-meteo.com/v1/forecast?" + query, signal),
     request(
@@ -154,6 +172,9 @@ export async function load(places: Place[], signal: AbortSignal) {
         const pair = ((days[date] ??= [])[hour] ??= {});
         pair[model] = {
           low, mid, high, rain, wind,
+          flow: cloudLevels.map(({ pressure }) => airFlow(
+            read(`wind_direction_${pressure}hPa`, "°"), read(`wind_speed_${pressure}hPa`, "m/s"),
+          )),
           visibilityKm: meters !== null && meters >= 0 ? meters / 1000 : null,
           temperature: read("temperature_2m", "°C"),
           dewPoint: read("dew_point_2m", "°C"),
@@ -216,16 +237,136 @@ export function plan(
   sunset: boolean,
   data: Data | null,
   now: number,
+  runs?: Runs,
 ) {
   const astro = sky(p, date),
     at = sunset ? astro.set : astro.rise;
   const slots = Array.from({ length: 7 }, (_, i) => at - 30 + i * 10).map(
     (m) => ({
       m, w: weather(p, date, m, data),
+      kma: data && runs ? precipitation(runs, date, m) : undefined,
       ukmo: data ? weather(p, date, m, data, "ukmo") : undefined,
     }),
   );
   const upcoming = slots.filter((s) => astro.start + s.m * 60000 >= now);
   const past = upcoming.length === 0;
   return { p, astro, at, past, ...evaluateWindow(past ? slots : upcoming, at, data !== null) };
+}
+
+const earthKm = 6371;
+
+// 해발 targetKm에서 태양 중심으로 뻗은 직선. 지구 중심부터 직선까지의
+// 최단 거리가 반지름보다 작으면 음의 고도에서 광선 전체가 차단된다.
+export function solarRay(alt: number, targetKm: number) {
+  const a = alt * Math.PI / 180;
+  const minKm = earthKm * (1 / Math.cos(Math.min(0, a)) - 1);
+  function at(km: number) {
+    if (targetKm < minKm) return null;
+    // 지표를 따라 km만큼 이동한 지점의 연직선과 광선의 교점.
+    const c = Math.cos(a + km / earthKm);
+    if (c <= 0) return null;
+    const height = Math.max(0, (earthKm + targetKm) * Math.cos(a) / c - earthKm);
+    // Open-Meteo의 명목 고도 구간. 실제 구름의 상단·하단은 알 수 없다.
+    const layer = height < 3 ? 0 : height < 8 ? 1 : 2;
+    return { height, layer };
+  }
+  return { minKm, at };
+}
+
+// 해가 뜨고 지는 방위각을 따라 구면 대원의 같은 경로를 표본화한다.
+export function sunPath(p: Place, az: number) {
+  const rad = Math.PI / 180, lat = p.lat * rad, bearing = az * rad;
+  return [40, 50, 100, 200, 300].map(km => {
+    const d = km / earthKm;
+    const y = Math.asin(Math.sin(lat) * Math.cos(d) + Math.cos(lat) * Math.sin(d) * Math.cos(bearing));
+    const x = Math.atan2(Math.sin(bearing) * Math.sin(d) * Math.cos(lat), Math.cos(d) - Math.sin(lat) * Math.sin(y));
+    return { km, lat: y / rad, lon: p.lon + x / rad };
+  });
+}
+
+export async function loadSunPath(p: Place, date: string, at: number, az: number, signal: AbortSignal) {
+  const path = sunPath(p, az);
+  const day = Date.parse(date + "T00:00Z");
+  const query = new URLSearchParams({
+    latitude: path.map(v => v.lat.toFixed(5)).join(","),
+    longitude: path.map(v => v.lon.toFixed(5)).join(","),
+    cell_selection: "nearest", timezone: "Asia/Seoul",
+    start_date: date, end_date: new Date(day + Math.ceil(at / 60) * 3600000).toISOString().slice(0, 10),
+    hourly: "cloud_cover_low,cloud_cover_mid,cloud_cover_high", models: Object.values(models).join(","),
+  });
+  const raw = await request("https://api.open-meteo.com/v1/forecast?" + query, signal);
+  const time = (hour: number) => new Date(day + hour * 3600000).toISOString().slice(0, 16);
+  const rows = path.map((point, i) => {
+    const row = raw.find(r => (r.location_id ?? 0) === i);
+    const read = (model: Model, layer: string) => {
+      if (!row?.hourly?.time || !row.hourly_units) return null;
+      const sample = (hour: number) => {
+        const j = row.hourly.time.indexOf(time(hour));
+        const n = value(row, `cloud_cover_${layer}_${models[model]}`, "%", j);
+        return n !== null && n >= 0 && n <= 100 ? n : null;
+      };
+      const h = Math.floor(at / 60), a = sample(h);
+      if (a === null || at % 60 === 0) return a;
+      const b = sample(h + 1);
+      return b === null ? null : a + (b - a) * (at % 60) / 60;
+    };
+    const layers = (model: Model) => ["low", "mid", "high"].map(layer => read(model, layer));
+    return { ...point, gfs: layers("gfs"), ukmo: layers("ukmo") };
+  });
+  if (!rows.some(r => [...r.gfs, ...r.ukmo].some(n => n !== null))) throw Error("원거리 자료 없음");
+  return rows;
+}
+
+// 일출 전·일몰 후 30분 중 가상 구름 높이에 태양 중심광이 닿는 분 단위 구간.
+// 일출·일몰 부근 태양 고도가 단조롭게 변하는 국내 촬영지 기준.
+export function glowWindow(astro: ReturnType<typeof sky>, sunset: boolean, km: 5 | 10) {
+  const event = sunset ? astro.set : astro.rise;
+  const minute = (offset: number) => event + (sunset ? offset : -offset);
+  const lit = (offset: number) => solarRay(astro.pos(minute(offset), Body.Sun, false).alt, km).minKm <= km;
+  if (!lit(0)) return null;
+  let near = 0, far = 31;
+  while (far - near > 1) {
+    const step = Math.floor((near + far) / 2);
+    if (lit(step)) near = step;
+    else far = step;
+  }
+  const edge = minute(near);
+  return { from: Math.min(edge, event), to: Math.max(edge, event), mid: minute(Math.floor(near / 2)) };
+}
+
+// 해당 층의 구름 중 아래층과 겹치지 않는 면적의 하한과 상한.
+// 운량으로 광학 두께나 특정 방향의 발색 확률을 추정하지 않는다.
+export function glowCover(w: Weather | undefined, km: 5 | 10) {
+  if (!w || ![w.low, w.mid, w.high].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return null;
+  const cover = km === 5 ? w.mid : w.high;
+  const below = km === 5 ? [w.low] : [w.low, w.mid];
+  return {
+    cover,
+    min: Math.max(0, cover - below.reduce((a, b) => a + b, 0)),
+    max: Math.min(cover, 100 - Math.max(...below)),
+  };
+}
+
+// 국내 일출·일몰에서 가장 가까운 정시와 앞뒤 한 시간. 반올림한 화면 값과 같은 기준.
+export function cloudTrend(hours: Data[string][string] | undefined, at: number, layer: number) {
+  const center = Math.round(at / 60);
+  const { key } = cloudLevels[layer];
+  function series(model: Model) {
+    const samples = [center - 1, center, center + 1].map(h => {
+      const row = hours?.[h]?.[model];
+      const n = row?.[key];
+      const cover = n != null && Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n) : null;
+      return { time: h * 60, cover, flow: row?.flow?.[layer] };
+    });
+    const [a, b, c] = samples.map(s => s.cover);
+    const trend = a === null || b === null || c === null ? null
+      : b > Math.max(a,c) ? "늘다가 감소" : b < Math.min(a,c) ? "줄다가 증가"
+      : a === c ? "변화 없음" : c > a ? "증가" : "감소";
+    return { samples, trend };
+  }
+  const gfs = series("gfs"), ukmo = series("ukmo");
+  const summary = !gfs.trend || !ukmo.trend ? "운량 추세 비교 자료 부족"
+    : gfs.trend === ukmo.trend ? "두 모델 모두 " + gfs.trend
+    : `GFS ${gfs.trend} · UKMO ${ukmo.trend}`;
+  return { gfs, ukmo, summary };
 }

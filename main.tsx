@@ -1,3 +1,6 @@
+import { CloudMotion } from "./CloudMotion";
+import { SunClouds } from "./SunClouds";
+import { cloudScene } from "./rating";
 import { spots, types } from "./Scenes";
 import { Preview } from "./Landscape";
 import { useState, useEffect, useMemo, useRef } from "react";
@@ -37,7 +40,8 @@ import {
 } from "./forecast";
 import { Sky, MoonDisk } from "./Sky";
 import { hour, snapshot, updateForecast } from "./forecastCache";
-import { DomesticForecast } from "./DomesticForecast";
+import { grid } from "./kma";
+import { DomesticForecast, useDomestic } from "./DomesticForecast";
 import "./style.css";
 const measure = (n: number | null, unit: string) =>
   n === null ? "자료 없음" : n.toFixed(1) + unit;
@@ -50,6 +54,15 @@ const titles = [
   "찍기 좋아요",
   "찍기 아주 좋아요",
 ];
+function CloudScene({ weather, note }: { weather: Parameters<typeof cloudScene>[0]; note: string }) {
+  const { min, max, note: scene } = cloudScene(weather);
+  const range = Math.floor(min) === Math.ceil(max) ? Math.floor(min) : Math.floor(min) + "–" + Math.ceil(max);
+  return <>
+    <p>낮은 구름과 겹치지 않는 중·상층 구름 {range}% · {scene}</p>
+    {note !== scene && <p>{note}</p>}
+  </>;
+}
+
 function Stars({ n }: { n: number }) {
   return (
     <span className="stars" role="img" aria-label={`5점 중 ${n}점, ${titles[n]}`}>
@@ -150,6 +163,9 @@ function App() {
   }, [places, sample, today]);
   const stamp = result.stamps[place.name];
   const active = date >= today && date <= kst(now + 172800000);
+  const domesticEnabled = active && !sample && location.protocol !== "file:";
+  const states = useDomestic(places, now, kmaRefresh, domesticEnabled);
+  const local = states[grid(place.lat, place.lon)];
   const plans = useMemo(
     () =>
       places.map((p) =>
@@ -159,11 +175,12 @@ function App() {
           sunset,
           !active ? {} : sample ? null : result.data,
           now,
+          domesticEnabled ? states[grid(p.lat, p.lon)]?.runs : undefined,
         ),
       ),
-    [date, places, sunset, result, sample, active, now],
+    [date, places, sunset, result, sample, active, now, states, domesticEnabled],
   );
-  const { at, astro, rating, note, factor, m, models, agreement, disagreement, from, to, past, missingAir } =
+  const { at, astro, kma, rating, note, factor, m, models, agreement, disagreement, from, to, past, missingAir } =
     plans.find((x) => x.p === place)!;
   const time = manual ?? at + (sunset ? -32 : 32),
     sun = astro.pos(time, Body.Sun),
@@ -437,6 +454,9 @@ function App() {
               {rating ? "별점 근거" : "예보 비교"} · {clock(m)} {factor}
               {missingAir && " · 탁도 자료 부족"}
             </summary>
+            {!sample && <p>{kma
+              ? `기상청 ${kma.label} · ${kma.text} · ${kma.base.slice(4,6)}/${kma.base.slice(6,8)} ${kma.base.slice(8,10)}:${kma.base.slice(10)} 발표${local?.stale ? " (갱신 실패, 이전 자료)" : ""}`
+              : domesticEnabled && !local ? "기상청 강수 조회 중" : "이 시각 기상청 강수 자료 없음 · GFS와 UKMO로 평가"}</p>}
             {disagreement && <p><b>{clock(disagreement.m)} · {disagreement.conflict}</b></p>}
             {models.map(({ name, weather: w, rating: n, note }) => (
               <div className="model" key={name}>
@@ -445,15 +465,21 @@ function App() {
                   <>
                     <p>구름(낮음·중간·높음) {Math.round(w.low)}% · {Math.round(w.mid)}% · {Math.round(w.high)}%</p>
                     <p>강수 {w.rain.toFixed(1)} mm · 시정 {measure(w.visibilityKm, " km")} · 탁도 {w.aod?.toFixed(2) ?? "자료 없음"}</p>
-                    <p>{note}</p>
+                    {n > 0 ? <CloudScene weather={w} note={note} /> : <p>{note}</p>}
                   </>
                 ) : <p>이 시각의 자료가 없어요.</p>}
               </div>
             ))}
+            <p>구름 면적은 층이 겹치는 정도에 따른 추정 범위예요. 해 쪽의 틈이나 발색 확률은 알 수 없어요.
+              현재 별점은 시험 기준이에요. 낮은 구름이 덮지 않은 비율을 1~5점으로 환산하고, 세 층의 합이 100% 이상이면
+              하늘에 틈이 있는지 불확실해 최대 4점으로 표시해요.</p>
             {!sample && (
-              <p>미국 GFS와 영국 UKMO를 따로 평가해 시각마다 낮은 쪽을 써요.
-                구간 중 강수 여부가 다르거나 구름량·평가 차이가 크면 최대 4점이에요.
-                두 예보의 일치도는 적중률을 뜻하지 않아요. 대기 탁도는 같은 자료를 사용해요.</p>
+              <p>시각마다 GFS와 UKMO의 점수를 50%씩 반영한 뒤 반올림해요.
+                기상청은 초단기 강수를 우선하고, 없으면 단기를 써요. 강수 예보가 있으면 최대 4점,
+                세 예보 중 하나라도 1시간 강수량이 1 mm 이상이거나 GFS·UKMO 중 한쪽의 시정이 2 km 이하면 최대 2점이에요.
+                기상청 강수는 상한에만 적용하고 추가로 감점하지 않아요. 강수확률은 참고용이에요.
+                두 모델이 모두 5점이고 구간 내 큰 이견이 없을 때만 5점을 줘요.
+                예보 일치도는 적중률을 뜻하지 않아요. 대기 탁도는 같은 자료를 사용해요.</p>
             )}
             <p>
               {name} 전후 30분을 10분 간격으로 살펴보고 가운데 등급을 표시해요.
@@ -463,6 +489,11 @@ function App() {
             {missingAir && <p>탁도가 없는 시각은 가능한 점수 중 낮은 쪽을 사용했어요.</p>}
           </details>
         )}
+        {active && !sample && (
+          <SunClouds key={[place.lat, place.lon, date, name].join("/")}
+            place={place} date={date} at={at} astro={astro} name={name} data={result.data} now={now} />
+        )}
+        {active && !sample && <CloudMotion place={place} date={date} now={now} hours={result.data[place.name]?.[date]} at={at} name={name} />}
         <div className="cards">
           {[sun, moon].map((obj, i) => (
             <section key={i}>
@@ -519,8 +550,8 @@ function App() {
               <Cloud />
               시간별 날씨 <small>{clock(time)}</small>
             </h2>
-            {active && !sample && location.protocol !== "file:" && (
-              <DomesticForecast place={place} date={date} time={time} now={now} refresh={kmaRefresh} />
+            {domesticEnabled && (
+              <DomesticForecast state={local} date={date} time={time} />
             )}
             {current ? (
               <>

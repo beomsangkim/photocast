@@ -13,7 +13,7 @@ export function issue(now, ultra) {
 
 const fields = new Set(["TMP", "T1H", "SKY", "PTY", "POP", "PCP", "RN1", "WSD", "REH"]);
 
-async function getRun(hub, key, nx, ny, ultra, now) {
+export async function getRun(hub, key, nx, ny, ultra, now) {
   const base = issue(now, ultra);
   const op = ultra ? "getUltraSrtFcst" : "getVilageFcst";
   const root = hub ? "https://apihub.kma.go.kr/api/typ02/openApi" : "https://apis.data.go.kr/1360000";

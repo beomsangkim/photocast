@@ -2,17 +2,20 @@ import { useEffect, useState } from "react";
 import { domestic, grid, type Runs } from "./kma";
 import type { Place } from "./forecast";
 
-type Props = { place: Place; date: string; time: number; now: number; refresh: number };
+type State = { runs?: Runs; error?: string; stale?: boolean };
 
-export function DomesticForecast({ place, date, time, now, refresh }: Props) {
-  const query = grid(place.lat, place.lon);
-  const [result, set] = useState<{ query: string; runs?: Runs; error?: string }>();
+export function useDomestic(places: Place[], now: number, refresh: number, enabled: boolean) {
+  const [states, set] = useState<Record<string, State>>({});
   // 초단기 매시 45분 발표분 전환과 기온·습도·바람의 10분 갱신을 확인한다.
   const ultra = Math.floor((now - 5 * 60000) / 600000);
   const short = Math.floor((now - 130 * 60000) / 10800000);
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
-    async function reload() {
+    async function reload(query: string) {
+      function save(next: State) {
+        if (!controller.signal.aborted) set(prev => ({ ...prev, [query]: next }));
+      }
       let detail = "";
       try {
         const res = await fetch("/api/kma?" + query, {
@@ -20,7 +23,7 @@ export function DomesticForecast({ place, date, time, now, refresh }: Props) {
         });
         if (res.status === 503 || res.status === 404 ||
             !res.headers.get("content-type")?.includes("application/json")) {
-          set({ query, error: "기상청 예보는 서버와 인증키 설정이 필요해요." });
+          save({ error: "기상청 예보는 서버와 인증키 설정이 필요해요." });
           return;
         }
         const { short, ultra, codes } = await res.json();
@@ -30,18 +33,21 @@ export function DomesticForecast({ place, date, time, now, refresh }: Props) {
         detail = [failure("단기", codes?.short), failure("초단기", codes?.ultra)]
           .filter(Boolean).join(" ");
         if (!res.ok) throw Error();
-        if (!controller.signal.aborted) set({ query, runs: { short, ultra }, error: detail });
+        save({ runs: { short, ultra }, error: detail });
       } catch {
         if (!controller.signal.aborted)
-          set(prev => ({ query, runs: prev?.query === query ? prev.runs : undefined,
-            error: "기상청 예보를 갱신하지 못했어요. " + detail }));
+          set(prev => ({ ...prev, [query]: { runs: prev[query]?.runs, stale: true,
+            error: "기상청 예보를 갱신하지 못했어요. " + detail } }));
       }
     }
-    reload();
+    const grids = new Set(places.map(p => grid(p.lat, p.lon)));
+    grids.forEach(reload);
     return () => controller.abort();
-  }, [query, ultra, short, refresh]);
+  }, [places, enabled, ultra, short, refresh]);
+  return states;
+}
 
-  const state = result?.query === query ? result : undefined;
+export function DomesticForecast({ state, date, time }: { state?: State; date: string; time: number }) {
   const runs = state?.runs;
   const row = runs && domestic(runs, date, time);
   return (

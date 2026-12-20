@@ -21,10 +21,33 @@ const rain: Record<string, string> = {
   6: "빗방울 또는 눈날림", 7: "눈날림",
 };
 
-export function domestic(runs: Runs, date: string, minutes: number) {
+function endTime(date: string, minutes: number) {
   // 직전 1시간 강수량 구간의 끝 정시. 23시 이후는 다음 날 00시.
   const end = Date.parse(date + "T00:00Z") + Math.ceil(minutes / 60) * 3600000;
-  const time = new Date(end).toISOString().slice(0, 16).replace(/\D/g, "");
+  return new Date(end).toISOString().slice(0, 16).replace(/\D/g, "");
+}
+
+export function precipitation(runs: Runs, date: string, minutes: number) {
+  const time = endTime(date, minutes);
+  for (const run of [runs.ultra, runs.short]) {
+    const row = run?.hours[time];
+    if (!run || !row) continue;
+    const raw = (row.RN1 ?? row.PCP ?? "").replace(/\s/g, "");
+    // 범위는 하한만 사용한다. "1mm 미만"은 1mm로 간주하지 않는다.
+    const match = raw.match(/^(\d+(?:\.\d+)?)(?:~\d+(?:\.\d+)?)?(?:mm)?(?:이상)?$/i);
+    const lower = match ? Number(match[1]) : 0;
+    const trace = /^1(?:\.0+)?mm미만$/i.test(raw);
+    const kind = rain[row.PTY ?? ""];
+    const wet = !!kind || lower > 0 || trace;
+    if (!wet && row.PTY !== "0" && raw !== "강수없음" && !match) continue;
+    const text = wet ? [kind, match || trace ? (/^\d+(?:\.\d+)?$/.test(raw) ? raw + " mm" : raw) : ""]
+      .filter(Boolean).join(" ") : "강수 없음";
+    return { wet, lower, text, base: run.base, label: run === runs.ultra ? "초단기" : "단기" };
+  }
+}
+
+export function domestic(runs: Runs, date: string, minutes: number) {
+  const time = endTime(date, minutes);
   const ultra = runs.ultra?.hours[time];
   const row = ultra ?? runs.short?.hours[time];
   if (!row) return;

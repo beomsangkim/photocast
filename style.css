@@ -759,3 +759,52 @@ legend {
   display: block;
   color: #485e72;
 }
+:is(.sun-clouds, .cloud-motion) table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+}
+:is(.sun-clouds, .cloud-motion) caption {
+  text-align: left;
+  padding: 12px 0 6px;
+}
+:is(.sun-clouds, .cloud-motion) :is(th, td) {
+  padding: 6px 0;
+  border-bottom: 1px solid #edf0f4;
+}
+:is(.sun-clouds, .cloud-motion) th:first-child { text-align: left; }
+:is(.sun-clouds, .cloud-motion) button { color: #164b91; text-decoration: underline; }
+.ray-options {
+  display: flex;
+  gap: 4px;
+  margin-top: 10px;
+}
+.ray-options button {
+  flex: 1;
+  padding: 8px 0;
+  border-radius: 9px;
+  text-decoration: none;
+  background: #eef3fa;
+  font-size: 13px;
+}
+.ray-options button[aria-pressed="true"] {
+  color: white;
+  background: #214878;
+}
+.sun-clouds h3 { font-size: 14px; margin: 16px 0 8px; }
+.glow {
+  padding: 12px;
+  margin-top: 8px;
+  background: #f5f7fb;
+  border-radius: 10px;
+}
+.glow b { color: #243954; }
+.glow p { margin: 6px 0; }
+.glow button {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #e1ebfa;
+  text-decoration: none;
+}
+.glow button[aria-pressed="true"] { background: #214878; color: white; }
